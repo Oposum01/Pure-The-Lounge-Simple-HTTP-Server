@@ -13,6 +13,8 @@ Run it (see README.md for DNS/firewall setup and rationale):
         --radio-url http://HOST:PORT/stream   # a stream, or a .m3u/.pls playlist
 """
 
+from __future__ import annotations  # PEP 604 "X | None" annotations on Python 3.9
+
 import argparse
 import base64
 import binascii
@@ -111,7 +113,12 @@ def decode_credential(credential: str) -> bytes | None:
         return None
     if not raw or len(raw) % 8:  # Blowfish block size is 64 bits
         return None
-    return lc.Blowfish(LOUNGE_KEY).decrypt_cbc(raw)
+    try:
+        return lc.Blowfish(LOUNGE_KEY).decrypt_cbc(raw)
+    except OSError:
+        # conwy.app.elf (source of the Blowfish tables) not present: the
+        # credential decode is debug-only, so just skip it. Login still works.
+        return None
 
 
 # Static key returned by the original portal in the phase-1 reply (from the
@@ -144,6 +151,17 @@ SOAP_ENV = (
 # portal replies (pcap): GetSystemUpdateID/Browse/Search/GetSearchCapabilities/
 # GetSortCapabilities. Sending the wrong root name makes the radio treat the
 # reply as invalid and retry, so this distinction matters.
+# The DIDL-Lite root with the namespaces the radio's parser expects (verbatim
+# from the portal capture). Station <item>s go between this and </DIDL-Lite>,
+# and the whole document is then XML-escaped into <Result>.
+_DIDL_OPEN = (
+    '<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" '
+    'xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" '
+    'xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" '
+    'xmlns:pure="http://pure.com/portal/didllite">'
+)
+
+
 _NO_X_PREFIX = frozenset(
     {
         "GetSystemUpdateID",
@@ -213,7 +231,7 @@ def _lounge_time(tz_name: str | None = None) -> str:
     if tz_name:
         try:
             tz = ZoneInfo(tz_name)
-        except KeyError, ValueError:  # unknown/invalid zone -> server-local
+        except (KeyError, ValueError):  # unknown/invalid zone -> server-local
             tz = None
     now = datetime.now(tz) if tz else datetime.now().astimezone()
     # strftime("%z") gives "+0200"; the portal used "+02:00", so insert a colon.
@@ -284,6 +302,15 @@ def describe_request(method: str, path: str, qs: dict[str, list[str]]) -> str:
 
 
 @dataclass
+class Station:
+    """One selectable station: a display name and the URL the radio plays
+    (a direct stream, or a .m3u/.pls playlist it follows)."""
+
+    name: str
+    url: str
+
+
+@dataclass
 class Lounge:
     """Configuration and shared state for the whole service.
 
@@ -297,8 +324,12 @@ class Lounge:
     # which the radio then fetches and follows to the actual stream. This is
     # what ends up inside the m3u we serve and in the Browse <res>.
     radio_url: str = DEFAULT_RADIO_URL
-    # The station title shown in the radio's menu.
+    # The station title shown in the radio's menu (single-station fallback).
     stream_name: str = "Local Internet Radio"
+    # Multiple selectable stations (from --stations-dir). When non-empty these
+    # are what Browse returns and what the per-station playlists serve;
+    # otherwise a single station is derived from radio_url/stream_name above.
+    stations: list[Station] = field(default_factory=list)
     station_id: str = "local-1"
     # The original portal addressed stations as ObjectID=<container>|<station>;
     # the radio's Browse calls include such ids. Keeping a stable container id
@@ -310,32 +341,43 @@ class Lounge:
     _sessions: dict[str, float] = field(default_factory=dict)  # token -> created
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
-    def playlist(self) -> bytes:
-        """Build the m3u playlist pointing at :attr:`radio_url`.
+    def station_list(self) -> list[Station]:
+        """Return the configured stations, or a single one derived from
+        --radio-url/--stream-name (whose URL may be empty if nothing was set)."""
+        if self.stations:
+            return self.stations
+        return [Station(self.stream_name, self.radio_url)]
+
+    def playlist(self, index: int = 0) -> bytes:
+        """Build the m3u playlist for station ``index`` (default the first).
 
         The ``#EXT-IMG-INF`` line is what the original p.flowlive.com returned
         and tells the radio the format (SHOUTCAST MP3 @ 128 kbps). With no
-        ``radio_url`` configured the playlist is empty (no entry to play), which
+        station URL configured the playlist is empty (no entry to play), which
         is still a valid m3u the radio can parse.
         """
+        stations = self.station_list()
+        url = stations[index].url if 0 <= index < len(stations) else ""
         header = (
             "#EXTM3U\n"
             "#EXT-IMG-INF:IS-PLAYLIST=TRUE,StreamFormat=SHOUTCAST/SHOUTCAST,"
             "AudioFormat=MP3,Bitrate=128\n"
         )
-        entry = f"{self.radio_url}\n" if self.radio_url else ""
+        entry = f"{url}\n" if url else ""
         return (header + entry).encode("utf-8")
 
     def asx(self) -> bytes:
         """Build the equivalent ASX playlist (used by media.thelounge.com URLs).
 
-        With no ``radio_url`` configured the entry carries no ``<REF>``.
+        Uses the first station; with no URL configured the entry carries no
+        ``<REF>``.
         """
-        ref = f'<REF HREF="{_esc(self.radio_url)}" />\n' if self.radio_url else ""
+        first = self.station_list()[0]
+        ref = f'<REF HREF="{_esc(first.url)}" />\n' if first.url else ""
         body = (
             '<ASX version="3.0">\n'
             "<ENTRY>\n"
-            f"<TITLE>{_esc(self.stream_name)}</TITLE>\n"
+            f"<TITLE>{_esc(first.name)}</TITLE>\n"
             f"{ref}"
             "</ENTRY>\n"
             "</ASX>\n"
@@ -389,7 +431,7 @@ class PureHandler(BaseHTTPRequestHandler):
         """
         try:
             super().handle_one_request()
-        except ConnectionResetError, BrokenPipeError, TimeoutError:
+        except (ConnectionResetError, BrokenPipeError, TimeoutError):
             self.close_connection = True
 
     def _read_body(self) -> bytes | None:
@@ -450,7 +492,7 @@ class PureHandler(BaseHTTPRequestHandler):
                     len(body),
                     body[:400].decode("utf-8", "replace"),
                 )
-        except ConnectionResetError, BrokenPipeError:
+        except (ConnectionResetError, BrokenPipeError):
             # The radio hung up before we finished replying; nothing to do.
             self.close_connection = True
 
@@ -548,7 +590,19 @@ class PureHandler(BaseHTTPRequestHandler):
             self._handle_simple(qs)
             return
 
-        # Pure playlist endpoints on p.flowlive.com: serve our local stream.
+        # Per-station playlist: /station/<i>.m3u -> that station's stream.
+        # The Browse <res> points here when multiple stations are configured.
+        if method in ("GET", "HEAD") and path.startswith("/station/") and path.endswith(
+            ".m3u"
+        ):
+            try:
+                idx = int(path[len("/station/") : -len(".m3u")])
+            except ValueError:
+                idx = 0
+            self._send(200, self.lounge.playlist(idx), "audio/x-mpegurl")
+            return
+        # Pure playlist endpoints on p.flowlive.com (incl. the radio's saved boot
+        # source like /r/..): serve the first station's stream.
         if method in ("GET", "HEAD") and path.endswith(".m3u"):
             self._send(200, self.lounge.playlist(), "audio/x-mpegurl")
             return
@@ -709,8 +763,9 @@ class PureHandler(BaseHTTPRequestHandler):
             return
 
         if action in ("Browse", "X_BrowseByLetter", "Search"):
-            # All browse/search paths return the single local station.
-            self._xml(soap(action, self._browse_results(action)))
+            # Browse walks a container tree (root -> folder -> stations);
+            # Search/X_BrowseByLetter return the flat station list.
+            self._xml(soap(action, self._browse_results(action, qs)))
             return
 
         if action == "X_GetFilterList":
@@ -766,33 +821,96 @@ class PureHandler(BaseHTTPRequestHandler):
         log.debug("unknown content action %r -> empty response", action)
         self._xml(soap(action or "Unknown"))
 
-    def _browse_results(self, action: str) -> str:
-        """Build the Browse/Search result body: one local station.
+    def _browse_results(self, action: str, qs: dict | None = None) -> str:
+        """Build a Browse/Search reply as an ESCAPED DIDL-Lite document.
 
-        The radio expects a UPnP DIDL-Lite document inside ``<Result>``. We
-        expose exactly one item whose ``<res>`` points at :attr:`Lounge.radio_url`
-        (playing an m3u/asx there is equally fine); with no URL configured the
-        item carries no ``<res>`` so it simply isn't playable. ``<NumberReturned>``
-        / ``<TotalMatches>`` are fixed because the catalogue never changes.
+        This reproduces the original portal's shape *exactly* (captured in the
+        pcap), because the radio shows "connection could not be established --
+        check your service status" if anything is off:
+
+        * The "Lounge" is the device's *favourites* folder. The id prefix the
+          radio stored for its saved station is ``FT2|ALLITEMS|C<n>``, so the
+          folder is ``FT2|ALLITEMS`` (parent ``FT2``) and the stations are its
+          ``FT2|ALLITEMS|C<i>`` children. Browsing the root (``ObjectID=0``)
+          returns that one *container*; browsing the container returns the
+          station *items*; the user then cycles the items with the up/down keys.
+        * Every reply carries ``<pure:X_ParentID>`` (the parentID of the
+          returned objects) right after ``</Result>`` -- the real portal always
+          sent it and the radio rejects a Browse that lacks it.
+        * Items use ``object.item.audioItem.audioBroadcast.netRadio`` with a
+          SHOUTCAST ``<res>``; the container uses the portal's
+          ``...favourites.radioHome`` class. The whole DIDL is XML-escaped into
+          ``<Result>`` (sending it raw makes the radio reject the menu).
         """
-        lounge = self.lounge
-        # A single local station object, matching the radio's Browse response.
-        res = (
-            '<res protocolInfo="http-get:*:audio/mpeg:*">'
-            f"{_esc(lounge.radio_url)}</res>"
-            if lounge.radio_url
-            else ""
-        )
-        didl = (
-            "<DIDL-Lite>"
-            '<item id="local-1" parentID="0" restricted="1">'
-            f"<dc:title>{_esc(lounge.stream_name)}</dc:title>"
-            "<upnp:class>object.item.audioItem.audioBroadcast</upnp:class>"
-            f"{res}</item></DIDL-Lite>"
-        )
+        qs = qs or {}
+        stations = self.lounge.station_list()
+        fav, fav_parent, fav_title = "FT2|ALLITEMS", "FT2", "Internet Radio"
+        if action == "Browse":
+            object_id = _first(qs, "ObjectID", "0")
+            flag = _first(qs, "BrowseFlag", "BrowseDirectChildren")
+        else:  # Search / X_BrowseByLetter -> the flat station list
+            object_id, flag = fav, "BrowseDirectChildren"
+
+        def item(i, st, parent, oid=None):
+            oid = oid or f"{parent}|C{i}"
+            res = (
+                '<res protocolInfo="SHOUTCAST/SHOUTCAST:*:MP3:*" bitrate="16000">'
+                f"http://p.flowlive.com/station/{i}.m3u</res>"
+                if st.url
+                else ""
+            )
+            return (
+                f'<item id="{oid}" parentID="{parent}" restricted="1" '
+                'bookmarked="1">'
+                f"<dc:title>{_esc(st.name)}</dc:title>"
+                "<upnp:class>object.item.audioItem.audioBroadcast.netRadio"
+                "</upnp:class>"
+                f"<dc:description>{_esc(st.name)}</dc:description>"
+                "<upnp:genre>Internet Radio</upnp:genre>"
+                "<upnp:region>DE</upnp:region>"
+                "<upnp:recordable>0</upnp:recordable>"
+                f"{res}</item>"
+            )
+
+        def folder(parent):
+            return (
+                f'<container id="{fav}" parentID="{parent}" '
+                f'childCount="{len(stations)}" restricted="1" searchable="0" '
+                'sorted="1">'
+                f"<dc:title>{_esc(fav_title)}</dc:title>"
+                "<upnp:class>object.container.storageFolder.directory."
+                "favourites.radioHome</upnp:class></container>"
+            )
+
+        if flag == "BrowseMetadata":
+            if object_id in ("0", ""):  # the root container itself
+                inner = (
+                    '<container id="0" parentID="-1" childCount="1" '
+                    'restricted="1" searchable="0"><dc:title>Root</dc:title>'
+                    "<upnp:class>object.container</upnp:class></container>"
+                )
+                x_parent, n = "-1", 1
+            elif "|C" in object_id:  # a station item -> echo its id back
+                tail = object_id.rsplit("C", 1)[-1]
+                idx = int(tail) if tail.isdigit() and int(tail) < len(stations) else 0
+                parent = object_id.rsplit("|", 1)[0]
+                inner = item(idx, stations[idx], parent, oid=object_id) if stations else ""
+                x_parent, n = parent, 1
+            else:  # a container (the favourites folder)
+                inner = folder(fav_parent)
+                x_parent, n = fav_parent, 1
+        elif object_id in ("0", ""):  # root children -> the one favourites folder
+            inner = folder("0")
+            x_parent, n = "0", 1
+        else:  # inside a container -> the station items (parentID == browsed id)
+            inner = "".join(item(i, st, object_id) for i, st in enumerate(stations))
+            x_parent, n = object_id, len(stations)
+
+        didl = _DIDL_OPEN + inner + "</DIDL-Lite>"
         return (
-            f"<Result>{didl}</Result>"
-            "<NumberReturned>1</NumberReturned><TotalMatches>1</TotalMatches>"
+            f"<Result>{_esc(didl)}</Result>"
+            f"<pure:X_ParentID>{_esc(x_parent)}</pure:X_ParentID>"
+            f"<NumberReturned>{n}</NumberReturned><TotalMatches>{n}</TotalMatches>"
             "<UpdateID>0</UpdateID>"
         )
 
@@ -910,6 +1028,51 @@ def build_server(lounge: Lounge, host: str, port: int) -> Server:
 # ---------------------------------------------------------------------------
 
 
+def load_stations_dir(path: str) -> list[Station]:
+    """Scan ``path`` for .m3u/.m3u8/.pls files and build an ordered station list.
+
+    Station name = the ``#EXTINF`` title if present, else the file name without
+    extension. Station URL = the first stream line (http[s]) in the file, or a
+    ``FileN=`` entry for .pls. Files are taken in sorted file-name order, so a
+    ``01_``/``02_`` prefix controls the menu order.
+    """
+    stations: list[Station] = []
+    try:
+        names = sorted(os.listdir(path))
+    except OSError as exc:
+        log.error("cannot read --stations-dir %s: %s", path, exc)
+        return stations
+    for fn in names:
+        if not fn.lower().endswith((".m3u", ".m3u8", ".pls")):
+            continue
+        name = os.path.splitext(fn)[0]
+        url = ""
+        try:
+            with open(
+                os.path.join(path, fn), encoding="utf-8", errors="replace"
+            ) as fh:
+                for raw in fh:
+                    line = raw.strip()
+                    if not line:
+                        continue
+                    if line.startswith("#EXTINF:"):
+                        if "," in line:
+                            name = line.split(",", 1)[1].strip() or name
+                    elif line.lower().startswith("file") and "=" in line:
+                        url = line.split("=", 1)[1].strip()  # .pls: FileN=URL
+                        break
+                    elif "://" in line:
+                        url = line  # first plain stream/playlist URL
+                        break
+                    # else: skip [playlist], NumberOfEntries=, Title1=, comments
+        except OSError as exc:
+            log.warning("skipping %s: %s", fn, exc)
+            continue
+        if url:
+            stations.append(Station(name, url))
+    return stations
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """Parse command-line arguments (see the project README for examples)."""
     parser = argparse.ArgumentParser(
@@ -944,7 +1107,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--stream-name",
         default="Local Internet Radio",
-        help="Display name of the station",
+        help="Display name of the station (single-station mode)",
+    )
+    parser.add_argument(
+        "--stations-dir",
+        metavar="DIR",
+        help="Directory of .m3u/.m3u8/.pls files; each becomes a selectable "
+        "station in the radio's Browse menu (name from #EXTINF or the file "
+        "name, ordered by file name). When it yields any stations it takes "
+        "precedence over --radio-url.",
     )
     parser.add_argument(
         "--debug",
@@ -977,9 +1148,26 @@ def main(argv: list[str] | None = None) -> int:
         datefmt="%H:%M:%S" if not args.debug else "%Y-%m-%d %H:%M:%S",
     )
 
-    lounge = Lounge(radio_url=args.radio_url, stream_name=args.stream_name)
-    if not args.radio_url.strip():
-        log.info("no --radio-url set: playlists/Browse will contain no stream")
+    stations: list[Station] = []
+    if args.stations_dir:
+        stations = load_stations_dir(args.stations_dir)
+        if stations:
+            log.info(
+                "loaded %d station(s) from %s: %s",
+                len(stations),
+                args.stations_dir,
+                ", ".join(s.name for s in stations),
+            )
+        else:
+            log.warning(
+                "no stations found in %s; falling back to --radio-url",
+                args.stations_dir,
+            )
+    lounge = Lounge(
+        radio_url=args.radio_url, stream_name=args.stream_name, stations=stations
+    )
+    if not stations and not args.radio_url.strip():
+        log.info("no stations and no --radio-url set: Browse/playlists will be empty")
     try:
         httpd = build_server(lounge, args.host, args.port)
     except PermissionError:
@@ -1003,12 +1191,12 @@ def main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGINT, _stop)
     signal.signal(signal.SIGTERM, _stop)
 
-    log.info(
-        "serving on http://%s:%d (radio plays: %s)",
-        args.host,
-        args.port,
-        args.radio_url or "(no stream configured)",
+    plays = (
+        f"{len(lounge.station_list())} station(s)"
+        if stations
+        else (args.radio_url or "(no stream configured)")
     )
+    log.info("serving on http://%s:%d (radio plays: %s)", args.host, args.port, plays)
     log.info(
         "waiting for the radio; each request will be logged below "
         "(use --debug for detail)"

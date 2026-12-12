@@ -1,0 +1,32 @@
+[Unit]
+Description=Pure "The Lounge" local replacement server (Siesta Flow)
+Documentation=https://github.com/Oposum01/Pure-The-Lounge-Simple-HTTP-Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Pfad/User ggf. anpassen, falls der Pi-User nicht "pi" heißt:
+User=pi
+Group=pi
+WorkingDirectory=/home/pi/pure-lounge
+# Mehrere Sender aus einem Ordner mit .m3u/.pls-Dateien (je Datei = ein Sender).
+# Eigener Ordner statt ~/Music, damit keine lokalen Musik-Playlists mitgezogen werden.
+ExecStart=/usr/bin/python3 /home/pi/pure-lounge/pure_lounge_server.py \
+    --stations-dir /home/pi/pure-lounge/stations
+
+# Port 80 (<1024) binden, ohne vollen root:
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+
+# Neustart-Verhalten
+Restart=always
+RestartSec=5
+
+# Etwas Härtung (der Server schreibt nichts auf die Platte)
+ProtectSystem=full
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

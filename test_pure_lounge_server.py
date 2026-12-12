@@ -158,7 +158,10 @@ class ServerTest(unittest.TestCase):
         _, data = self.request(
             "GET", "/radioportal/content.cds?action=Browse&ObjectID=F388286"
         )
-        self.assertIn(b"http://192.168.0.10:8000/live.mp3", data)
+        # Browse <res> points at our per-station playlist on p.flowlive.com
+        # (a host the radio fetches m3u from and that DNS redirects here), not
+        # the raw stream URL; the station title is shown in the menu.
+        self.assertIn(b"/station/0.m3u", data)
         self.assertIn(b"Test FM", data)
 
     def test_simple_gettime(self):
@@ -260,8 +263,10 @@ class ServerTest(unittest.TestCase):
         self.assertNotIn(b"<REF", lounge.asx())
         handler = type("H", (pls.PureHandler,), {"lounge": lounge})
         browse = handler._browse_results(handler, "Browse")
-        self.assertNotIn("<res", browse)
-        self.assertIn("<dc:title>", browse)
+        # DIDL is escaped into <Result>, so an empty station yields an item
+        # without a <res> (escaped form) but still a title.
+        self.assertNotIn("&lt;res", browse)
+        self.assertIn("dc:title", browse)
 
     def test_retired_advert_endpoint_is_blank(self):
         resp, data = self.request(
@@ -368,6 +373,60 @@ class LoggingTests(unittest.TestCase):
             "X_Login", pls.describe_request("POST", "/radioportal/content.cds", {})
         )
         self.assertIn("m3u", pls.describe_request("GET", "/r/27/84/8427.m3u", {}))
+
+
+class MultiStationTests(unittest.TestCase):
+    """--stations-dir turns several .m3u/.pls files into selectable stations."""
+
+    def _dir(self, files):
+        import os
+        import shutil
+        import tempfile
+
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        for fn, content in files.items():
+            with open(os.path.join(d, fn), "w", encoding="utf-8") as fh:
+                fh.write(content)
+        return d
+
+    def test_load_names_urls_and_order(self):
+        d = self._dir(
+            {
+                "01_a.m3u": "#EXTM3U\n#EXTINF:-1,Station A\nhttp://a.example/s.mp3\n",
+                "02_b.m3u": "http://b.example/radio.mp3\n",
+                "03_c.pls": "[playlist]\nFile1=http://c.example/live\n",
+                "notes.txt": "ignored, not a playlist\n",
+            }
+        )
+        st = pls.load_stations_dir(d)
+        self.assertEqual([s.name for s in st], ["Station A", "02_b", "03_c"])
+        self.assertEqual(st[0].url, "http://a.example/s.mp3")
+        self.assertEqual(st[2].url, "http://c.example/live")
+
+    def test_browse_lists_every_station(self):
+        lounge = pls.Lounge(
+            stations=[
+                pls.Station("Station A", "http://a.example/s.mp3"),
+                pls.Station("Station B", "http://b.example/radio.mp3"),
+            ]
+        )
+        handler = type("H", (pls.PureHandler,), {"lounge": lounge})
+        # Root browse returns one favourites container; the radio carries the
+        # required <pure:X_ParentID> and shows it in the Lounge menu.
+        root = handler._browse_results(handler, "Browse", {"ObjectID": ["0"]})
+        self.assertIn("<NumberReturned>1</NumberReturned>", root)
+        self.assertIn("favourites.radioHome", root)
+        self.assertIn("<pure:X_ParentID>0</pure:X_ParentID>", root)
+        # Browsing that container lists every station as a selectable item.
+        browse = handler._browse_results(handler, "Browse", {"ObjectID": ["FT2|ALLITEMS"]})
+        self.assertIn("<NumberReturned>2</NumberReturned>", browse)
+        self.assertIn("/station/0.m3u", browse)
+        self.assertIn("/station/1.m3u", browse)
+        self.assertIn("Station B", browse)
+        # Each /station/<i>.m3u serves that station's own stream.
+        self.assertIn(b"http://b.example/radio.mp3", lounge.playlist(1))
+        self.assertNotIn(b"http://a.example", lounge.playlist(1))
 
 
 if __name__ == "__main__":

@@ -15,11 +15,15 @@ Run `python3 lounge_crypto.py --selftest` to verify the Blowfish tables in
 conwy.app.elf are the canonical ones and reproduce the published test vector.
 """
 
+from __future__ import annotations  # PEP 604 "X | None" annotations on Python 3.9
+
 import functools
+import os
 import struct
 import sys
 
-ELF = "conwy.app.elf"
+# Resolve relative to this module so the server works from any CWD (e.g. systemd).
+ELF = os.path.join(os.path.dirname(os.path.abspath(__file__)), "conwy.app.elf")
 _ELF_BASE = 0x10005000
 _P_VA, _S_VA = 0x1017F648, 0x1017F690
 
