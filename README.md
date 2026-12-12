@@ -256,7 +256,8 @@ flashing, in [`hardware/HARDWARE-ROOT-NOTES.md`](hardware/HARDWARE-ROOT-NOTES.md
   [`HARDWARE-ROOT-NOTES.md`](hardware/HARDWARE-ROOT-NOTES.md) (root shell over
   USB-DFU, flash/partition layout, the hardware map), `bootlog_v7.txt` (the early
   boot log), `telnetd_image_v7.bin` (a flashable firmware image with `telnetd`
-  enabled), and `dnload.py` (a pyusb DFU flasher).
+  enabled), `dnload.py` (a pyusb DFU flasher), and `build_telnet_image.sh` +
+  `assemble.py` (rebuild the image from your own dump).
 
 ## Further reading
 

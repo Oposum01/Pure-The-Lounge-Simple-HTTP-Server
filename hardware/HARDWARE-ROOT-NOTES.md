@@ -52,6 +52,16 @@ minute to reach the firmware‑upgrade menu. `telnetd` starts **after** `conwy`
 The firmware is **unsigned** (CRC32 only; every partition‑table entry's 4th word
 is `0x00000000`), so modified images are accepted.
 
+The script [`build_telnet_image.sh`](build_telnet_image.sh) (with its helper
+[`assemble.py`](assemble.py)) does all of the steps below. Run it under
+`fakeroot` (so the device nodes survive) with your own dump:
+
+```bash
+fakeroot bash build_telnet_image.sh siesta_flow_dump.bin   # needs mksquashfs 3.0 (step 3)
+```
+
+The steps it performs:
+
 1. Dump your own firmware first (DFU upload — keep it as your recovery image).
 2. Extract the squashfs (`unsquashfs`), edit `/etc/init.d/S90conwy.sh`.
 3. **Repack with `mksquashfs` 3.0** — this is the one real trap. The device
@@ -61,8 +71,10 @@ is `0x00000000`), so modified images are accepted.
    at all. So build `squashfs-tools` **3.0** from source
    (`-std=gnu89 -fcommon -include sys/sysmacros.h` for modern gcc). It reports
    `mksquashfs version 3.0 (2006/03/15)`.
-4. Splice the new squashfs into just the **SQFS slot** (`0x18A740`, len
-   `0x273000`) of the dump; leave loader/kernel/NVS/FREE byte‑identical.
+4. Splice the new squashfs into just the **SQFS slot** — raw flash `0x18A740`,
+   i.e. offset `0x1241A0` in the DFU dump (the constant `0x665A0` lower), len
+   `0x273000`; leave loader/kernel/NVS/FREE byte‑identical. (`assemble.py` does
+   exactly this.)
 
 ## Flashing (USB‑DFU)
 
