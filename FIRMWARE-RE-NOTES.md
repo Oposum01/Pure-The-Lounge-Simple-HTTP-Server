@@ -127,8 +127,12 @@ the radio's NVS (flash), which is out of scope for the network-only approach.
 ## Historical DFU/firmware notes (from fwhacking blog)
 `Siesta_Flow_v1.6.dfu` layout: `NVS1, LDRS, LDLK, LDLZ, LKGZ, SQFS (squashfs v3),
 FREE, DFUSIG(16)`. Kernel modules confirm `metag-linux-*` + Chorus 2 GPIO/I2C/LCD.
-Upstream full firmware implies a **signed** `.dfu` only — so a custom image still
-needs signature work, but *inspection* is unblocked.
+The firmware is **not cryptographically signed**: that trailing `DFUSIG(16)` is
+the standard 16-byte DFU *file* suffix (a CRC32 and the `DFU` marker, not a
+signature), and every partition-table entry carries only a CRC32 — its signature
+word is `0x00000000`. Modified images written to the raw USB-DFU region boot
+normally; a telnet-enabled image is built and flashed this way in
+[`hardware/HARDWARE-ROOT-NOTES.md`](hardware/HARDWARE-ROOT-NOTES.md).
 
 ## The radio's Lounge protocol (from the capture)
 
@@ -182,9 +186,34 @@ which ignores the offset), and `GetSystemUpdateID` must use `<Id>`, not
 `GetSearchCapabilities`, `GetSortCapabilities` have **no** `X_` prefix; most
 others do (`X_GetInfoResponse`, …).
 
+### Lounge menu / Browse (DIDL-Lite)
+The "Lounge" source is the device's **favourites folder**, browsed over the UPnP
+`ContentDirectory` `Browse` action with an escaped DIDL-Lite document in
+`<Result>`:
+
+- The radio stores its saved station as `FT2|ALLITEMS|C<n>`, so the tree is
+  `ObjectID=0` → one **container** `FT2|ALLITEMS` (class
+  `object.container.storageFolder.directory.favourites.radioHome`, with
+  `childCount`/`sorted="1"`) → station **items** (class
+  `object.item.audioItem.audioBroadcast.netRadio`, `bookmarked="1"`, and a
+  `<res protocolInfo="SHOUTCAST/SHOUTCAST:*:MP3:*">`). In the pcap the folder was
+  `F388286` ("Siesta", parent `FT2`) and the saved station `F388286|C4044`.
+- **Every `Browse`/`Search` reply must carry `<pure:X_ParentID>` immediately
+  after `</Result>`** (= the `parentID` of the returned objects). Omitting it
+  makes the radio reject the menu with *"connection could not be established —
+  check your service status"*, even though the HTTP status is 200.
+- The whole DIDL-Lite document is XML-escaped into `<Result>`.
+
+`pure_lounge_server.py --stations-dir` serves exactly this tree; picking a
+station makes the radio fetch that station's `/station/<i>.m3u`. Verified on a
+real Siesta Flow.
+
 ### Firmware update mechanism
 There is no separate update server. `xsoftwareupgrade.c` uses the portal
 (`X_GetSoftwareUpgradeList` with `pure:SwBuild`, plus `<pure:SoftwareUpgrades/>`
 in `X_GetInfo`) and only downloads when the reply carries a `<SoftwareUpgrade>`
 entry (`InternalBuild`/`BuildNumber`/`Version`/`Url`); the image lands in
-`/tmpramfs/dfuimage` and must still be a **signed** `.dfu`.
+`/tmpramfs/dfuimage` as an ordinary (CRC-checked) `.dfu`. There is **no
+cryptographic signature** — the loader boots modified images (see
+[`hardware/HARDWARE-ROOT-NOTES.md`](hardware/HARDWARE-ROOT-NOTES.md)) — so a
+replacement server's only safeguard is to never offer an upgrade at all.

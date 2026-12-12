@@ -1,0 +1,38 @@
+# Template systemd unit for running pure_lounge_server.py on any Linux
+# (not just a Raspberry Pi). Copy it to /etc/systemd/system/pure-lounge.service
+# and replace the <placeholders>:
+#   <youruser>     the account the service runs as (your login, or a dedicated user)
+#   <install-dir>  where you put pure_lounge_server.py + lounge_crypto.py
+#   <stations-dir> a folder of .m3u/.m3u8/.pls files (one file = one station)
+# A pre-filled Raspberry Pi version is in pure-lounge.service.
+# (If python3 is not at /usr/bin/python3, run `command -v python3` and use that.)
+
+[Unit]
+Description=Pure "The Lounge" local replacement server (Siesta Flow)
+Documentation=https://github.com/Oposum01/Pure-The-Lounge-Simple-HTTP-Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=<youruser>
+Group=<youruser>
+WorkingDirectory=<install-dir>
+ExecStart=/usr/bin/python3 <install-dir>/pure_lounge_server.py \
+    --stations-dir <stations-dir>
+
+# Bind port 80 (<1024) without full root:
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+
+# Restart behaviour
+Restart=always
+RestartSec=5
+
+# A little hardening (the server writes nothing to disk)
+ProtectSystem=full
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

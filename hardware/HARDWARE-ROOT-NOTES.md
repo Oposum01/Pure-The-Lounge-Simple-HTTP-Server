@@ -1,0 +1,162 @@
+# Pure Siesta Flow — root shell, flashing & hardware notes
+
+Notes from getting a **persistent root shell** on a Pure Siesta Flow over the
+network, plus the flash layout and hardware map discovered along the way. This
+complements [`../FIRMWARE-RE-NOTES.md`](../FIRMWARE-RE-NOTES.md) (the Lounge
+protocol / login crypto) with the device side.
+
+> These notes and the image here are for **your own radio**. `telnetd_image_v7.bin`
+> is a modified copy of Pure's firmware (Pure shut the service down in 2023). It
+> contains **no personal data** — Wi‑Fi credentials live in the NVS partition,
+> which is *outside* the region a DFU flash can reach (see below), so they are
+> never part of this image and survive every flash.
+
+## TL;DR — get a root shell
+
+1. Flash `telnetd_image_v7.bin` via USB‑DFU (see *Flashing*). It is stock
+   v5.1a firmware with `telnetd` enabled ~60 s after boot.
+2. Wait ~90 s after boot, then:
+   ```
+   telnet <radio-ip>
+   login: default            # just press Enter — no password
+   $ su root
+   Password: test
+   #                         # root shell
+   ```
+
+### Why `su` and not a direct root login
+`/etc/securetty` lists only `console`/`tty1-8`/`ttyS0-3` — **no `pts`** — so
+busybox `login` refuses **root** on a telnet pty (non‑root users are fine).
+`su` does **not** consult `securetty`, so escalating from the `default` user
+works. The root password is `test` (`/etc/shadow` hash
+`$1$abcdefg$HTYxxt/4UaHtg/RehGtL51` == `openssl passwd -1 -salt abcdefg test`).
+
+`/etc` is a **tmpfs** repopulated from the squashfs at every boot
+(`S10modules.sh`), so editing `/etc` in the squashfs image *does* take effect;
+there is no NVS override of `passwd`/`shadow`.
+
+## The image
+
+| | |
+|---|---|
+| File | `telnetd_image_v7.bin` (3 906 144 bytes, the full flash image) |
+| SHA‑256 | `8c887cd016b288c72fe07abeed0423a9f2126d8532d0ec0b62a3c9a029c31d0c` |
+| Base | official **v5.1a** (`conwy` string `2.53.1.65.005 v5.1a`) |
+| Added | `(/bin/sleep 60; /usr/sbin/telnetd) &` appended to `/etc/init.d/S90conwy.sh`; a boot‑log capture at the top of `/etc/init.d/rcS` (writes `/tmp/bootlog_once.txt` + `/tmp/bootlog.txt`) |
+
+The 60 s delay is a safety window: if `telnetd` ever misbehaves you still have a
+minute to reach the firmware‑upgrade menu. `telnetd` starts **after** `conwy`
+(the radio app), which is backgrounded with `&`, so nothing blocks the UI.
+
+### How it was built (to make your own)
+The firmware is **unsigned** (CRC32 only; every partition‑table entry's 4th word
+is `0x00000000`), so modified images are accepted.
+
+1. Dump your own firmware first (DFU upload — keep it as your recovery image).
+2. Extract the squashfs (`unsquashfs`), edit `/etc/init.d/S90conwy.sh`.
+3. **Repack with `mksquashfs` 3.0** — this is the one real trap. The device
+   kernel driver is `squashfs 3.1 (2006/08/19)`, which reads native 3.0/3.1
+   but **cannot** read the on‑disk encoding that `mksquashfs` 3.4 writes (even
+   stamped as 3:0) → the splash hangs. `squashfs-tools` **4.x can't write v3**
+   at all. So build `squashfs-tools` **3.0** from source
+   (`-std=gnu89 -fcommon -include sys/sysmacros.h` for modern gcc). It reports
+   `mksquashfs version 3.0 (2006/03/15)`.
+4. Splice the new squashfs into just the **SQFS slot** (`0x18A740`, len
+   `0x273000`) of the dump; leave loader/kernel/NVS/FREE byte‑identical.
+
+## Flashing (USB‑DFU)
+
+The radio enters DFU from its own menu, **and** it **auto‑returns to
+"Waiting for upgrade" (DFU) on its own after a failed boot** (hang at splash →
+power‑cycle / wait ~1–2 min → it re‑enumerates as USB DFU `149a:0158`). So a
+bad rootfs is recoverable without the menu.
+
+It is plain **DFU 1.01** (not ST DfuSe), block‑sequential, transfer size 528.
+
+**`dfu-util` is unreliable for *writing* here** — it often aborts at the initial
+status check (`status(14)`/`status(15)`) *before* writing anything (a failed
+attempt writes nothing, so it's safe). The reliable writer is the included
+pyusb script [`dnload.py`](dnload.py):
+
+```bash
+python3 -m venv venv && venv/bin/pip install pyusb
+venv/bin/python -I dnload.py telnetd_image_v7.bin     # ~445 s, ~9 KiB/s
+```
+
+It first cleans DFU status to idle (ABORT + a read‑only block‑0 UPLOAD + ABORT
+until `bStatus=0,bState=2`), then writes block‑sequentially with a GETSTATUS
+poll per block. After a flash the radio sits on "press any key to exit" — press
+a key to boot normally.
+
+> **Always keep a backup** of your own unmodified dump before flashing. Writing
+> the original back is self‑identical, so a partial write can't corrupt it.
+
+## Flash / partition layout
+
+SPI DataFlash **AT45DB321x**. Kernel command line:
+```
+mtdparts=spi0.0-AT45DB321x:0x420000@0(raw),0x40F80@0x1080(nvs),0x273000@0x18A740(sqfs)
+noinitrd root=/dev/mtdblock2 ro
+```
+Root FS is a **read‑only SquashFS** on flash (`/dev/mtdblock2`), **no initramfs**.
+
+| /proc/mtd | name | size | contents |
+|-----------|------|------|----------|
+| mtd0 | raw | `0x420000` | the whole flash |
+| mtd1 | nvs | `0x40F80` | settings incl. **Wi‑Fi** (ConfigData blob) |
+| mtd2 | sqfs | `0x273000` | the root SquashFS |
+
+**The DFU window does not cover NVS.** DFU exposes only raw `[0x665A0 .. 0x420000)`
+(loader + kernel + SQFS + FREE); NVS and the LDRS loader sit *below* `0x665A0`.
+Consequences: a DFU flash can never wipe your Wi‑Fi/user settings, and this
+image contains none of them. The radio stores the **precomputed 256‑bit WPA
+PSK (64 hex)**, not the plaintext passphrase.
+
+## Hardware map
+
+- **CPU:** Imagination **META** 1.2 @ 133.9 MHz, Linux 2.4.34.5, busybox 1.2.1,
+  uClibc 0.9.28, GStreamer 0.10. (`conwy.app.elf` is a META binary with a stale
+  `e_machine=0x5f`; patch it to `0xae` and `metag-linux-gnu-objdump` decodes it
+  — see `../FIRMWARE-RE-NOTES.md`.)
+- **Display:** `/dev/alpha_lcd` (char 249) + `/dev/fb0..3` (char 29), driven
+  over SPI.
+- **Buttons:** read by `conwy` directly over the GPIO driver
+  **`/dev/c2_gpio4..8`** (char 252) — **not** via the Linux input subsystem
+  (`/dev/input/event*` are present but unbound/ENODEV; the keys never reach
+  them). `conwy` also holds `/dev/ctreg`, `/dev/flash0`, `/dev/i2c-1`,
+  `/dev/alpha_lcd` open.
+- **USB host port** (separate from the micro‑USB DFU port): EHCI, one downstream
+  port. **No `usb-storage`/`vfat` modules**, so a stick enumerates but can't be
+  mounted with stock firmware.
+- **Serial:** two **16550A UARTs** exist in‑kernel — `ttyS00 @0x02020000`
+  (irq 76) and `ttyS01 @0x02021000` (irq 77). No pin header is populated, but if
+  you find the pads, `ttyS0` is a live console (handy for deeper debugging).
+
+## The boot log, and how it was captured
+Full early boot log: [`bootlog_v7.txt`](bootlog_v7.txt).
+
+Capturing it is not as simple as `dmesg` after boot. The moment userspace
+starts, the kernel log fills with a recurring `*Write fault to cached page (addr
+0x80ab45c, pc 0x80040a4, …)` line — a **benign** META MMU cache‑write‑fault retry
+from the first userspace instruction, not an error — which overwrites the small
+ring buffer within milliseconds, so by the time you can `telnet` in the real boot
+messages are long gone.
+
+So `telnetd_image_v7.bin` captures the log from inside the boot itself: at the
+**very top of `/etc/init.d/rcS`** (before `conwy` starts) it does `dmesg >
+/tmp/bootlog_once.txt`, then drains `dmesg -c >> /tmp/bootlog.txt` in a short loop.
+That writes the real kernel boot messages to a file *before* the write‑fault spam
+can overwrite them; the 60 s telnet delay then no longer matters. After booting,
+`cat /tmp/bootlog_once.txt`. (A populated `ttyS0` serial console would be the
+other way to get it — see *Serial* above.)
+
+Key facts it revealed: 28 MB RAM; flash is an **AT45DB321x** SPI DataFlash; the
+kernel's own `squashfs: version 3.1 (2006/08/19)` driver (the reason a repack
+needs mksquashfs 3.0); and the two 16550A UARTs.
+
+## Tooling notes
+The on‑device busybox is minimal: it has `cat`, `ls`, `cp`, `mount`, `ping`,
+`nslookup`, `udhcpc`, but **no** `dd`/`nc`/`wget`/`tftp`/`od`/`grep`/`sed`/
+`strings`/`i2c-tools`/compiler. Byte‑exact binary transfer over the telnet pty
+is impossible (cooked‑mode OPOST expands TABs lossily); text streams fine. The
+clean binary channel is DFU.

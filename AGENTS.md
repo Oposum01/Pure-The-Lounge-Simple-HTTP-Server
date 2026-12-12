@@ -15,10 +15,14 @@ application (`conwy.app.elf`) and a loosely-related META emulation harness.
 
 ### Hard constraints (do not violate)
 
-- **The device's code cannot be changed.** It is a signed META/uClibc binary that
-  can only change via Pure's signed upgrade path. Do **not** claim custom
-  firmware is possible; the original author's "can't disassemble it" was a
-  mistaken CPU assumption, but the *device code* still can't be replaced.
+- **The server must never push firmware to the radio.** The portal server's job
+  is to answer requests, never to replace the device's code — never emit a
+  `<SoftwareUpgrade>`/`Url` (see below). The firmware itself is **not signed**
+  (CRC32 only) and modified images flashed over USB-DFU do boot — that separate,
+  deliberate, user-driven route (a telnet root shell, the flash layout) is
+  documented in [`hardware/HARDWARE-ROOT-NOTES.md`](hardware/HARDWARE-ROOT-NOTES.md)
+  and is out of scope for this server. (The original author's "can't disassemble
+  it" was a mistaken CPU assumption — it is Imagination META, now disassembled.)
 - **Answer only the radio's own endpoints.** Never fetch anything from Pure (or
   anywhere) on the radio's behalf. No outbound network calls from the server.
 - **Advertise nothing dangerous.** In particular, never emit a
@@ -55,7 +59,8 @@ Generated artifacts (git-ignored): `conwy.dis`, `.conwy_metag.elf`,
 
 ## Environment & tooling
 
-- **Python 3.14+**, standard library only at runtime.
+- **Runtime: Python 3.9+** (standard library only; the Raspberry Pi ships 3.9).
+  The lint/format/type-check tooling below targets 3.14.
 - Lint/format/type-check: **ruff**, **black**, **mypy**, configured in
   `pyproject.toml` (`target-version = py314`, line length 88).
 - Containers: **podman** is used for tools not on the host (Fedora image for

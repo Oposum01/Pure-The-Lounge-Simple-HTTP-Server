@@ -1,0 +1,216 @@
+MetaLinuxTBX heap from 0x40000000 for 27262976 bytes
+WARNING: ramdisk is not page aligned!
+initrd: 4012b36c - 4012b36c
+On node 0 totalpages: 7168
+zone(0): 7168 pages.
+zone(1): 0 pages.
+zone(2): 0 pages.
+Kernel command line: video=vfb: tbi_vector_base=0x600652E8 mtdparts=spi0.0-AT45DB321x:0x420000@0(raw),0x00040F80@0x00001080(nvs),0x00273000@0x0018A740(sqfs) noinitrd root=/dev/mtdblock2 ro, l_p_j=334848
+rom_vector_base at 0x600652e8
+Setting clock ticks to 100 HZ
+Memory: 24760k/28672k available
+Mem-info:
+Free pages:       24760kB (     0kB HighMem)
+Zone:DMA freepages: 24760kB
+Zone:Normal freepages:     0kB
+Zone:HighMem freepages:     0kB
+( Active: 0, inactive: 0, free: 6190 )
+2*4kB 0*8kB 1*16kB 1*32kB 0*64kB 1*128kB 0*256kB 0*512kB 0*1024kB 12*2048kB = 24760kB)
+= 0kB)
+= 0kB)
+Swap cache: add 0, delete 0, find 0/0, race 0+0
+Free swap:            0kB
+7168 pages of RAM
+6190 free pages
+978 reserved pages
+0 pages shared
+0 pages swap cached
+0 pages in page table cache
+Buffer memory:        0kB
+Cache memory:        0kB
+Dentry cache hash table entries: 4096 (order: 3, 32768 bytes)
+Inode cache hash table entries: 2048 (order: 2, 16384 bytes)
+Mount cache hash table entries: 512 (order: 0, 4096 bytes)
+Buffer cache hash table entries: 1024 (order: 0, 4096 bytes)
+Page-cache hash table entries: 8192 (order: 3, 32768 bytes)
+POSIX conformance testing by UNIFIX
+pci_init
+Linux NET4.0 for Linux 2.4
+Based upon Swansea University Computer Society NET3.039
+Initializing RT netlink socket
+Starting kswapd
+squashfs: version 3.1 (2006/08/19) Phillip Lougher
+i2c-core.o: i2c core module version 2.6.1 (20010830)
+i2c-dev.o: i2c /dev entries driver module version 2.6.1 (20010830)
+i2c-core.o: driver i2c-dev dummy driver registered.
+Dummy keyboard driver installed.
+pty: 256 Unix98 ptys configured
+Serial driver version 5.05c (2001-07-08) with no serial options enabled
+ttyS00 at 0x02020000 (irq = 76) is a 16550A
+ttyS01 at 0x02021000 (irq = 77) is a 16550A
+RAMDISK driver initialized: 16 RAM disks of 16384K size 1024 blocksize
+META SPI driver loaded
+Creating 3 MTD partitions on "spi":
+0x00000000-0x00420000 : "raw"
+0x00001080-0x00042000 : "nvs"
+0x0018a740-0x003fd740 : "sqfs"
+usb.c: registered new driver usbdevfs
+usb.c: registered new driver hub
+ehci_hcd 00:00.0: PCI device 8086:24c2
+ehci_hcd 00:00.0: irq 104, pci mem 78000100
+usb.c: new USB bus registered, assigned bus number 1
+ehci_hcd 00:00.0: USB 0.0 enabled, EHCI 1.00, driver 2003-Dec-29/2.4
+hub.c: USB hub found
+hub.c: 1 port detected
+Didn't get the SPI read irq
+META flash driver loaded
+NET4: Linux TCP/IP 1.0 for NET4.0
+IP Protocols: ICMP, UDP, TCP
+IP: routing cache hash table of 512 buckets, 4Kbytes
+TCP: Hash tables configured (established 2048 bind 2048)
+NET4: Unix domain sockets 1.0/SMP for Linux NET4.0.
+VFS: Mounted root (squashfs filesystem) readonly.
+Freeing unused kernel memory: 44k freed
+Warning: unable to open an initial console.
+*Write fault to cached page (addr 0x80ab45c, pc 0x80040a4, pte 0xb1bfd0e1) is invalid   [... x N wiederholt, gekürzt ...]
+c2-gpio: major number 252
+alpha_lcd: Pin controller programmed
+LCD clock already enabled
+alpha_lcd: Module looks OK
+alpha_lcd: major number 249
+SCB: Chorus2 SCBA @ 0x200a000 not enabled
+SCB: SCB @ 0x200b000 not in default reset state (0xc00 != 0x80000000)
+i2c-dev.o: Registered 'Chorus2 SCB SCB B' as minor 0
+i2c-core.o: adapter Chorus2 SCB SCB B registered as adapter 0.
+SCB: Added Chorus2 SCBB @ 0x200b000
+gspihost_module_init() irq 2014000 reset 2014000 powerdown 2014000
+gspihost_module_init() 78025668 780259e0
+WLAN_SPI_CONFIG 0xff01010a
+allocating 2048 for iodata
+g_dummy_clk_ioport 1
+argh! 0x11 last_reg 0x64 last_val 0x0
+last_last_reg 0x44 last_last_val 0x4 last_read_reg 0x2 last_read_len 2 reg 0x5c
+op ----- reg 0x18 data 0x4
+op read reg 0x2 data 0x11
+op write reg 0x64 data 0x0
+op read reg 0x34 data 0x8888
+op read reg 0x34 data 0x0
+op read reg 0x34 data 0x0
+op read reg 0x34 data 0x0
+op read reg 0x34 data 0x0
+op read reg 0x34 data 0x0
+op read reg 0x34 data 0x0
+op read reg 0x28 data 0x0
+op read reg 0x2 data 0xb
+op read reg 0x5c data 0x4
+op read reg 0x2 data 0xb
+op write reg 0x44 data 0x4
+op write reg 0x5c data 0x0
+<<<DRAIN>>>
+MetaLinuxTBX heap from 0x40000000 for 27262976 bytes
+WARNING: ramdisk is not page aligned!
+initrd: 4012b36c - 4012b36c
+On node 0 totalpages: 7168
+zone(0): 7168 pages.
+zone(1): 0 pages.
+zone(2): 0 pages.
+Kernel command line: video=vfb: tbi_vector_base=0x600652E8 mtdparts=spi0.0-AT45DB321x:0x420000@0(raw),0x00040F80@0x00001080(nvs),0x00273000@0x0018A740(sqfs) noinitrd root=/dev/mtdblock2 ro, l_p_j=334848
+rom_vector_base at 0x600652e8
+Setting clock ticks to 100 HZ
+Memory: 24760k/28672k available
+Mem-info:
+Free pages:       24760kB (     0kB HighMem)
+Zone:DMA freepages: 24760kB
+Zone:Normal freepages:     0kB
+Zone:HighMem freepages:     0kB
+( Active: 0, inactive: 0, free: 6190 )
+2*4kB 0*8kB 1*16kB 1*32kB 0*64kB 1*128kB 0*256kB 0*512kB 0*1024kB 12*2048kB = 24760kB)
+= 0kB)
+= 0kB)
+Swap cache: add 0, delete 0, find 0/0, race 0+0
+Free swap:            0kB
+7168 pages of RAM
+6190 free pages
+978 reserved pages
+0 pages shared
+0 pages swap cached
+0 pages in page table cache
+Buffer memory:        0kB
+Cache memory:        0kB
+Dentry cache hash table entries: 4096 (order: 3, 32768 bytes)
+Inode cache hash table entries: 2048 (order: 2, 16384 bytes)
+Mount cache hash table entries: 512 (order: 0, 4096 bytes)
+Buffer cache hash table entries: 1024 (order: 0, 4096 bytes)
+Page-cache hash table entries: 8192 (order: 3, 32768 bytes)
+POSIX conformance testing by UNIFIX
+pci_init
+Linux NET4.0 for Linux 2.4
+Based upon Swansea University Computer Society NET3.039
+Initializing RT netlink socket
+Starting kswapd
+squashfs: version 3.1 (2006/08/19) Phillip Lougher
+i2c-core.o: i2c core module version 2.6.1 (20010830)
+i2c-dev.o: i2c /dev entries driver module version 2.6.1 (20010830)
+i2c-core.o: driver i2c-dev dummy driver registered.
+Dummy keyboard driver installed.
+pty: 256 Unix98 ptys configured
+Serial driver version 5.05c (2001-07-08) with no serial options enabled
+ttyS00 at 0x02020000 (irq = 76) is a 16550A
+ttyS01 at 0x02021000 (irq = 77) is a 16550A
+RAMDISK driver initialized: 16 RAM disks of 16384K size 1024 blocksize
+META SPI driver loaded
+Creating 3 MTD partitions on "spi":
+0x00000000-0x00420000 : "raw"
+0x00001080-0x00042000 : "nvs"
+0x0018a740-0x003fd740 : "sqfs"
+usb.c: registered new driver usbdevfs
+usb.c: registered new driver hub
+ehci_hcd 00:00.0: PCI device 8086:24c2
+ehci_hcd 00:00.0: irq 104, pci mem 78000100
+usb.c: new USB bus registered, assigned bus number 1
+ehci_hcd 00:00.0: USB 0.0 enabled, EHCI 1.00, driver 2003-Dec-29/2.4
+hub.c: USB hub found
+hub.c: 1 port detected
+Didn't get the SPI read irq
+META flash driver loaded
+NET4: Linux TCP/IP 1.0 for NET4.0
+IP Protocols: ICMP, UDP, TCP
+IP: routing cache hash table of 512 buckets, 4Kbytes
+TCP: Hash tables configured (established 2048 bind 2048)
+NET4: Unix domain sockets 1.0/SMP for Linux NET4.0.
+VFS: Mounted root (squashfs filesystem) readonly.
+Freeing unused kernel memory: 44k freed
+Warning: unable to open an initial console.
+c2-gpio: major number 252
+alpha_lcd: Pin controller programmed
+LCD clock already enabled
+alpha_lcd: Module looks OK
+alpha_lcd: major number 249
+SCB: Chorus2 SCBA @ 0x200a000 not enabled
+SCB: SCB @ 0x200b000 not in default reset state (0xc00 != 0x80000000)
+i2c-dev.o: Registered 'Chorus2 SCB SCB B' as minor 0
+i2c-core.o: adapter Chorus2 SCB SCB B registered as adapter 0.
+SCB: Added Chorus2 SCBB @ 0x200b000
+gspihost_module_init() irq 2014000 reset 2014000 powerdown 2014000
+gspihost_module_init() 78025668 780259e0
+WLAN_SPI_CONFIG 0xff01010a
+allocating 2048 for iodata
+g_dummy_clk_ioport 1
+argh! 0x11 last_reg 0x64 last_val 0x0
+last_last_reg 0x44 last_last_val 0x4 last_read_reg 0x2 last_read_len 2 reg 0x5c
+op ----- reg 0x18 data 0x4
+op read reg 0x2 data 0x11
+op write reg 0x64 data 0x0
+op read reg 0x34 data 0x8888
+op read reg 0x34 data 0x0
+op read reg 0x34 data 0x0
+op read reg 0x34 data 0x0
+op read reg 0x34 data 0x0
+op read reg 0x34 data 0x0
+op read reg 0x34 data 0x0
+op read reg 0x28 data 0x0
+op read reg 0x2 data 0xb
+op read reg 0x5c data 0x4
+op read reg 0x2 data 0xb
+op write reg 0x44 data 0x4
+op write reg 0x5c data 0x0

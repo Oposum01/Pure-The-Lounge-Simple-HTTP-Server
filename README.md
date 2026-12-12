@@ -2,14 +2,53 @@
 
 A small, dependency-free Python server that stands in for Pure's retired
 "The Lounge" portal. It lets a Pure Siesta Flow (and similar Pure Wi-Fi radios
-like the Evoke) keep using internet radio and the alarm-clock "Lounge" source
-from your own network, without contacting Pure or anyone else.
+like the Evoke) keep using internet radio — and the alarm-clock **"Lounge"**
+source — from your own network, without contacting Pure or anyone else.
 
-It builds on the original project by **Jan Fuchs**
-([@Oposum01](https://github.com/Oposum01)) —
-[github.com/Oposum01/Pure-The-Lounge-Simple-HTTP-Server](https://github.com/Oposum01/Pure-The-Lounge-Simple-HTTP-Server)
-— who wrote the first replacement server and did the original reverse
-engineering. See [Credits](#credits).
+Pure shut the portal down on **9 May 2023**, which left these Wi-Fi radios with
+no internet-radio function. My main motivation was the **alarm clock**: the
+Siesta Flow can wake to DAB+, FM or "The Lounge", but *not* the UPnP
+media-player — so reviving "The Lounge" locally was the only way to keep waking
+up to an internet station. Before the shutdown I captured the (plain HTTP)
+traffic to `radio.thelounge.com` / `p.flowlive.com` and reverse-engineered the
+protocol; this server replays it locally.
+
+The project has since grown well past the original stuck point (the login
+`pure:CredentialObject`): the login crypto is now solved and the firmware —
+Imagination **META**, not the "nearly unknown architecture" it first looked
+like — has been disassembled, both thanks to
+**[@dj1471](https://github.com/dj1471)**'s fork that is merged in here; several
+stations can now be switched from the radio's own menu; and a root shell has been
+obtained over USB-DFU. See [Credits](#credits) for who did what, and
+[`FIRMWARE-RE-NOTES.md`](FIRMWARE-RE-NOTES.md) /
+[`hardware/HARDWARE-ROOT-NOTES.md`](hardware/HARDWARE-ROOT-NOTES.md) for the
+details.
+
+## What works
+
+- **Login / portal handshake** — the two-phase `X_Login` on power-on and the
+  hourly wake-up, so the radio comes back up on "The Lounge" instead of failing
+  against the dead portal.
+- **Internet radio playback** — the radio plays whatever stream you configure.
+- **Several stations, switchable on the radio** — with `--stations-dir` the
+  "Lounge" becomes a menu you browse on the device; picking a station switches
+  the stream (each is served as its own playlist). Verified on a real Siesta Flow.
+- **Alarm clock on "The Lounge"** — wake up to an internet station again (the
+  Siesta Flow can alarm on DAB+/FM/"The Lounge", but not the UPnP media-player).
+- **Clock sync** — the radio sets its time from the server (`GetTime`).
+- **Runs unattended** — one hardened `systemd` service, one log line per request.
+- **Optional: a root shell on the radio** — flashing the included
+  `hardware/telnetd_image_v7.bin` over USB-DFU enables `telnetd`, giving a `root`
+  shell on the device's (busybox) Linux. This is independent of the server — you
+  do **not** need it to use "The Lounge" — but it is handy for tinkering, and as
+  a foothold on the device it opens up further possibilities we may build on in
+  the future (on-device tweaks, reading stored settings, mapping the
+  buttons/GPIO, …). See
+  [`hardware/HARDWARE-ROOT-NOTES.md`](hardware/HARDWARE-ROOT-NOTES.md).
+
+Deliberately **not** provided, to keep the radio local and safe: the paid music
+store, adverts/editorial, album art and slideshows, account/favourites sync, and
+firmware updates (see *What it changes about the radio's behaviour*, below).
 
 ## What it does
 
@@ -43,7 +82,8 @@ radio never learns about them:
   appears and nothing is bought.
 - **Account/registration pages, favourites sync** — acknowledged but not stored.
 - **Firmware updates** — the server always reports "no update available", so the
-  radio never tries to download (and cannot be handed an unsigned image).
+  radio never downloads one (the firmware is unsigned, so the safe stance is to
+  never offer an image at all).
 
 This is not primarily about "telemetry": the radio's outbound traffic is login,
 account/user info, browsing, and fetching adverts/art. The point is to make the
@@ -65,7 +105,7 @@ reach it; use `--host` to pin one address.
 
 ## Requirements
 
-- **Python 3.14+**, standard library only. Port 80 needs root (or use `--port`).
+- **Python 3.9+**, standard library only. Port 80 needs root (or use `--port`).
 - Redirect the Pure hostnames on your router to the machine running the server,
   so the radio talks to it instead of the (dead) real portal. Map at least:
   - `radio.thelounge.com`
@@ -94,17 +134,33 @@ reach it; use `--host` to pin one address.
 sudo python3 pure_lounge_server.py \
     --radio-url http://radio.example.org:8000/stream.mp3 --stream-name "My Station"
 
+# Offer SEVERAL stations the radio can switch between: point --stations-dir at a
+# folder of .m3u/.m3u8/.pls playlist files. Each file becomes one selectable
+# station (named from its #EXTINF title, or the file name).
+sudo python3 pure_lounge_server.py --stations-dir ./stations
+
 # Pin a single interface and use a non-privileged port for testing
 python3 pure_lounge_server.py --host 127.0.0.1 --port 8080 \
     --radio-url http://radio.example.org:8000/stream.mp3 --debug
 ```
+
+### Multiple stations
+With `--stations-dir`, the radio's **"Lounge"** source becomes a small menu: it
+shows an *Internet Radio* folder, and inside it every station from the folder.
+Scroll with the up/down keys (or open the menu) to switch between them; each
+station is served as its own `/station/<i>.m3u` playlist. This reproduces the
+original portal's favourites tree (a `favourites.radioHome` container of
+`audioBroadcast.netRadio` items, each Browse reply carrying `<pure:X_ParentID>`),
+which is what the radio needs or it shows *"check your service status."* A single
+`--radio-url` still works and skips the menu.
 
 | Option | Default | Description |
 |--------|---------|-------------|
 | `--radio-url` / `--stream-url` | *(unset)* | URL the radio plays: a direct audio stream **or** a `.m3u`/`.pls` playlist it will follow. Optional — if omitted the server serves an empty playlist (nothing to play) but still answers every other endpoint |
 | `--host` | `0.0.0.0` | Interface to bind (all interfaces by default; pin one address if you prefer) |
 | `--port` | `80` | Listen port |
-| `--stream-name` | `Local Internet Radio` | Station title |
+| `--stream-name` | `Local Internet Radio` | Station title (single-station mode) |
+| `--stations-dir` | *(unset)* | A folder of `.m3u`/`.m3u8`/`.pls` files; each becomes a station the radio can switch between in the Lounge menu. Takes precedence over `--radio-url` |
 | `--debug`, `-d` (alias `-v`) | off | Detailed debug output (raw requests, headers, response bodies, decrypted credential) |
 
 ### Why a URL, and why a playlist is fine
@@ -128,12 +184,56 @@ the radio is doing:
 Use `--debug` if something isn't working: it adds the full request line,
 headers, the response body, and the (decrypted) credential.
 
+### Run on boot (systemd)
+`pure-lounge.service` runs the server as a background service that starts at boot
+and restarts on failure. It binds port 80 without full root (only
+`CAP_NET_BIND_SERVICE`) and logs one line per request to the journal.
+
+```bash
+# put the files where the unit expects them (adjust user/paths if not "pi")
+mkdir -p /home/pi/pure-lounge/stations
+cp pure_lounge_server.py lounge_crypto.py /home/pi/pure-lounge/
+cp your-stations/*.m3u                    /home/pi/pure-lounge/stations/
+
+sudo cp pure-lounge.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now pure-lounge.service
+
+systemctl status pure-lounge.service      # should be "active (running)"
+journalctl -u pure-lounge.service -f      # live, one line per request
+```
+
+`pure-lounge.service` is ready for the Raspberry Pi default (user `pi`). On
+another system or user, either edit `User=`/`Group=` and the `/home/pi/…` paths,
+or start from [`pure-lounge.service.example`](pure-lounge.service.example), which
+uses `<placeholders>`. Nothing is hard-coded in the server itself —
+`--stations-dir` is just a command-line argument, so it runs anywhere Python 3.9+
+does. After changing stations or the server: `sudo systemctl restart
+pure-lounge.service`.
+
 ## Limitations
 
 - It does not reproduce the radio's credential cryptography — it simply accepts
   the login by replying as the portal did (see the RE notes for the recovered
   details).
 - Album art / slideshow images are not served; cover images may be missing.
+
+## The radio (hardware)
+
+Quick facts about the Siesta Flow itself (full detail, plus the root shell and
+flashing, in [`hardware/HARDWARE-ROOT-NOTES.md`](hardware/HARDWARE-ROOT-NOTES.md)):
+
+| | |
+|---|---|
+| Firmware | **v5.1a** (`conwy` `2.53.1.65.005`), Pure's last V5.1 (Dec 2021) — the base of the telnet image in `hardware/` |
+| SoC / CPU | Frontier Silicon **Chorus 2**, Imagination **META** 1.2 @ 133.9 MHz |
+| OS | Linux 2.4.34.5, busybox 1.2.1, uClibc 0.9.28, GStreamer 0.10 |
+| RAM | 28 MB |
+| Flash | **AT45DB321x** SPI DataFlash; read-only SquashFS root (kernel `squashfs 3.1` driver) |
+| Wi-Fi | Marvell 88W8686 (SDIO) |
+| Display | `/dev/alpha_lcd` over SPI |
+| Buttons | GPIO (`/dev/c2_gpio4..8`), read by `conwy` — not the Linux input subsystem |
+| Serial | two 16550A UARTs in-kernel (`ttyS0`/`ttyS1`); no populated header |
 
 ## Files
 
@@ -149,6 +249,14 @@ headers, the response body, and the (decrypted) credential.
 - Reverse-engineering tooling: `disas-conwy.sh`, `conwy_scan.py`,
   `lounge_re_funcs.py`, `test_conwy_scan.py`, `emu-harness/`,
   `derive_portal_key.py`, `try_key_derivation.py` (see the RE notes).
+- `pure-lounge.service` — a hardened systemd unit for running the server (filled
+  in for a Raspberry Pi); `pure-lounge.service.example` — the same with
+  `<placeholders>` for any other system/user.
+- `hardware/` — device-side notes and artefacts:
+  [`HARDWARE-ROOT-NOTES.md`](hardware/HARDWARE-ROOT-NOTES.md) (root shell over
+  USB-DFU, flash/partition layout, the hardware map), `bootlog_v7.txt` (the early
+  boot log), `telnetd_image_v7.bin` (a flashable firmware image with `telnetd`
+  enabled), and `dnload.py` (a pyusb DFU flasher).
 
 ## Further reading
 
@@ -156,13 +264,25 @@ headers, the response body, and the (decrypted) credential.
   the recovered credential key, and how to disassemble/emulate the firmware are
   all in [`FIRMWARE-RE-NOTES.md`](FIRMWARE-RE-NOTES.md).
 - `pure_lounge_server.py --help` lists all options.
+- Getting a **root shell**, the flash/partition layout, the hardware map, and
+  flashing a modified firmware over USB-DFU are in
+  [`hardware/HARDWARE-ROOT-NOTES.md`](hardware/HARDWARE-ROOT-NOTES.md).
 
 ## Credits
 
-- **Jan Fuchs ([@Oposum01](https://github.com/Oposum01))** — author of the
-  original replacement server and of the original reverse engineering, at
-  [github.com/Oposum01/Pure-The-Lounge-Simple-HTTP-Server](https://github.com/Oposum01/Pure-The-Lounge-Simple-HTTP-Server)
-  (the pcap capture, the `conwy.app.elf` extraction, and the `X_Login`/playlist
-  protocol notes) that this project builds on.
-- "FW Hacking" — https://fwhacking.blogspot.com/search/label/siesta%20flow
+This repository is my own project —
+[github.com/Oposum01/Pure-The-Lounge-Simple-HTTP-Server](https://github.com/Oposum01/Pure-The-Lounge-Simple-HTTP-Server).
+It now brings together:
+
+- **Jan Fuchs ([@Oposum01](https://github.com/Oposum01))** — the original traffic
+  capture (`Siesta-Flow-after-coldboot-play-lounge.pcap`), the `conwy.app.elf`
+  extraction, the first `X_Login`/playlist reverse engineering, and the first
+  replacement server.
+- **David Johnson ([@dj1471](https://github.com/dj1471))** — the
+  [`Pure-The-Lounge-Simple-HTTP-Server` fork](https://github.com/dj1471/Pure-The-Lounge-Simple-HTTP-Server)
+  merged in here: cracking the login credential crypto by emulating the META
+  firmware, correcting the CPU architecture (META, not VideoCore), and the
+  `pure_lounge_server.py` rewrite (`lounge_crypto.py`, the RE notes and tooling).
+- **"FW Hacking"** — https://fwhacking.blogspot.com/search/label/siesta%20flow —
+  Siesta Flow / Aluratek firmware, DFU and telnet groundwork.
 - FCC internal photos — https://fccid.io/X280055/Internal-Photos/Internal-photos-1387479
