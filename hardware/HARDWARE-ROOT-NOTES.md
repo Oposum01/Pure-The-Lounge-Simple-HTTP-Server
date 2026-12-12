@@ -66,10 +66,24 @@ is `0x00000000`), so modified images are accepted.
 
 ## Flashing (USB‑DFU)
 
-The radio enters DFU from its own menu, **and** it **auto‑returns to
-"Waiting for upgrade" (DFU) on its own after a failed boot** (hang at splash →
-power‑cycle / wait ~1–2 min → it re‑enumerates as USB DFU `149a:0158`). So a
-bad rootfs is recoverable without the menu.
+### Recovery — you basically can't brick it
+The radio normally enters DFU from its own firmware‑upgrade menu, **but it also
+falls back to DFU on its own after a failed boot**, so a bad image is *not* a
+brick:
+
+- If a flash boots into a hang — e.g. it stays on the **"Siesta Flow" splash
+  screen** — **just wait; do _not_ power‑cycle.** Leave it on the splash for
+  roughly **5 minutes** (give it that long; it is not instant) and the radio
+  gives up on its own and **re‑enumerates as USB DFU `149a:0158`** ("Waiting for
+  upgrade"), ready for another flash. No menu needed.
+- Then re‑flash your backup (or a fixed image). Writing the original dump back is
+  byte‑for‑byte identical, so even a *partial* write can't corrupt it.
+- DFU only reaches loader + kernel + rootfs; **NVS (your Wi‑Fi and settings) is
+  outside that window**, so your configuration survives every flash.
+
+This isn't theory: during development a broken rootfs hung at the splash and the
+radio recovered itself this way every single time. **Keep a backup, take your
+time, and don't be afraid to experiment.**
 
 It is plain **DFU 1.01** (not ST DfuSe), block‑sequential, transfer size 528.
 
