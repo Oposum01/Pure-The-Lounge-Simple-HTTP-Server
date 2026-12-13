@@ -157,6 +157,9 @@ class ServerTest(unittest.TestCase):
             self.assertIn(
                 f"<pure:Response>{pls.SESSION_KEY}</pure:Response>".encode(), data, path
             )
+            # The register validator accepts a non-empty NetworkId as an
+            # alternative to the (session-dependent) Response decrypt.
+            self.assertIn(b"<pure:NetworkId>local</pure:NetworkId>", data, path)
             self.assertIn("sdata=", resp.getheader("Set-Cookie", ""), path)
 
     def test_oversized_body_rejected(self):

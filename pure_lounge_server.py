@@ -768,22 +768,27 @@ class PureHandler(BaseHTTPRequestHandler):
             self._handle_login(form)
             return
 
+        response_inner = f"<pure:Response>{SESSION_KEY}</pure:Response>"
         if action == "X_RegisterDevice":
             self._log_firmware(_first(form, "pure:DeviceObject"))
+            # The register validator (0x100b3a98) accepts a non-empty
+            # NetworkId as an alternative to a decryptable Response. The
+            # Response path depends on a login session that may not exist yet
+            # (an unregistered radio), so a NetworkId lets registration
+            # complete on its own.
+            response_inner = "<pure:NetworkId>local</pure:NetworkId>" + response_inner
 
         # Any other POSTed action (e.g. X_RegisterDevice/X_RegisterUser, the
         # favourites edits, music-store calls): acknowledge with the matching
         # root AND the pieces the firmware checks for completion.
         #
         # xregisterdevice.c validates the reply by walking its elements and
-        # treating it as success only when a <pure:Response> element has a
-        # NON-EMPTY value that decrypts under the device key (0x100b4ff4), or a
-        # NetworkId is present. An empty <pure:Response /> therefore fails and
-        # the radio re-posts forever. Send the same device-key-encrypted blob the
-        # portal sends on login, plus the Set-Cookie the completion test wants.
+        # treating it as success only when a <NetworkId> or <pure:Response>
+        # element has a NON-EMPTY value (the Response is decrypted under the
+        # device key). An empty element fails and the radio re-posts forever.
         log.info("radio posted %s (acknowledged)", action or "unknown action")
         self._xml(
-            soap(action or "Unknown", f"<pure:Response>{SESSION_KEY}</pure:Response>"),
+            soap(action or "Unknown", response_inner),
             {"Set-Cookie": f"sdata={self._issue_session()}; Path=/; HttpOnly"},
         )
 
@@ -990,12 +995,15 @@ class PureHandler(BaseHTTPRequestHandler):
         ):
             # Retired features (favourites sync, registration, music-store
             # purchases, applet management): acknowledge, store nothing locally.
-            # The reply needs a NON-EMPTY <pure:Response> that decrypts under the
-            # device key (see _handle_post) plus a Set-Cookie, or the firmware
-            # treats it as incomplete and retries.
+            # The reply needs a NON-EMPTY <pure:Response> (see _handle_post)
+            # plus a Set-Cookie, or the firmware treats it as incomplete and
+            # retries; registration also accepts a NetworkId.
+            inner = f"<pure:Response>{SESSION_KEY}</pure:Response>"
+            if action == "X_RegisterDevice":
+                inner = "<pure:NetworkId>local</pure:NetworkId>" + inner
             log.debug("ignoring retired action %s (acknowledged)", action)
             self._xml(
-                soap(action, f"<pure:Response>{SESSION_KEY}</pure:Response>"),
+                soap(action, inner),
                 {"Set-Cookie": f"sdata={self._issue_session()}; Path=/; HttpOnly"},
             )
             return
