@@ -211,3 +211,13 @@ The on‑device busybox is minimal: it has `cat`, `ls`, `cp`, `mount`, `ping`,
 `strings`/`i2c-tools`/compiler. Byte‑exact binary transfer over the telnet pty
 is impossible (cooked‑mode OPOST expands TABs lossily); text streams fine. The
 clean binary channel is DFU.
+
+**Running your own code without flashing** — see
+[`meta-toolchain/`](meta-toolchain/) (developer tooling). It cross-builds small
+Meta binaries and runs them from `/tmp` (tmpfs) over telnet, which works around
+the limits above: bytes go *in* via busybox `echo -ne '\NNN'` (reconstructs raw
+bytes exactly), and *out* via a tiny Meta binary that `read()`s a device and
+streams it over a TCP socket — bypassing the pty entirely. That is how the
+byte-exact flash dumps were made, and how to build custom on-device tools. It
+also documents the `e_machine` patch in both directions (`0x5f` to run on the
+radio, `0xae` to disassemble a device binary).
