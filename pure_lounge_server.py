@@ -451,7 +451,14 @@ class PureHandler(BaseHTTPRequestHandler):
         if length < 0 or length > MAX_CONTENT_LENGTH:
             self._status(413)  # Payload Too Large
             return None
-        return self.rfile.read(length) if length else b""
+        body = self.rfile.read(length) if length else b""
+        if body and log.isEnabledFor(logging.DEBUG):
+            log.debug(
+                "request body (%d bytes): %s",
+                len(body),
+                body.decode("utf-8", "replace"),
+            )
+        return body
 
     # -- response helpers --------------------------------------------------
 
@@ -487,12 +494,14 @@ class PureHandler(BaseHTTPRequestHandler):
             self.end_headers()
             if self.command != "HEAD" and body:
                 self.wfile.write(body)
-            if body:
+            if log.isEnabledFor(logging.DEBUG):
+                hdrs = self._headers_buffer_hint(extra)
                 log.debug(
-                    "response %d (%d bytes): %s",
+                    "response %d %s (%d bytes body):\n%s",
                     status,
+                    hdrs,
                     len(body),
-                    body[:400].decode("utf-8", "replace"),
+                    body.decode("utf-8", "replace"),
                 )
         except (ConnectionResetError, BrokenPipeError):
             # The radio hung up before we finished replying; nothing to do.
@@ -505,6 +514,14 @@ class PureHandler(BaseHTTPRequestHandler):
     def _xml(self, body: bytes, extra: dict[str, str] | None = None) -> None:
         """Send a 200 response carrying a SOAP/XML body."""
         self._send(200, body, "text/xml; charset=UTF-8", extra)
+
+    @staticmethod
+    def _headers_buffer_hint(extra: dict[str, str] | None) -> str:
+        """Summarise the notable response headers for the --debug log line."""
+        parts = ["Content-Type: text/xml"]
+        for key, value in (extra or {}).items():
+            parts.append(f"{key}: {value}")
+        return "[" + "; ".join(parts) + "]"
 
     # -- routing -----------------------------------------------------------
 
@@ -536,11 +553,12 @@ class PureHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         qs = parse_qs(parsed.query, keep_blank_values=True)
         what = describe_request(method, parsed.path, qs)
-        log.debug("request from %s: %s %s", self.client_address[0], method, self.path)
-        for key in ("Host", "Content-Type", "Content-Length", "Cookie", "Pure-Config"):
-            v = self.headers.get(key)
-            if v is not None:
-                log.debug("  %s: %s", key, v)
+        if log.isEnabledFor(logging.DEBUG):
+            log.debug(
+                "request from %s: %s %s", self.client_address[0], method, self.path
+            )
+            for key, value in self.headers.items():
+                log.debug("  %s: %s", key, value)
         try:
             self._dispatch(method)
         finally:
@@ -653,12 +671,26 @@ class PureHandler(BaseHTTPRequestHandler):
             return
 
         # Any other POSTed action (e.g. X_RegisterDevice/X_RegisterUser, the
-        # favourites edits, music-store calls): acknowledge with a well-formed
-        # envelope *whose root matches the action*. The firmware compares the
-        # response element name against the action it sent and re-posts if it
-        # does not match (this is what caused the X_RegisterDevice retry loop).
+        # favourites edits, music-store calls): acknowledge with the matching
+        # root AND the pieces the firmware checks for completion.
+        #
+        # xregisterdevice.c (and the other x*.c request handlers) require the
+        # reply to contain both a response element and a ``Set-Cookie`` header —
+        # the same completion test as X_Login — and carry ``Cookie: sdata=…`` on
+        # subsequent requests. Without the cookie the radio rejects the ack and
+        # re-posts, which was the observed retry loop.
         log.info("radio posted %s (acknowledged)", action or "unknown action")
-        self._xml(soap(action or "Unknown"))
+        self._xml(
+            soap(action or "Unknown", "<pure:Response></pure:Response>"),
+            {"Set-Cookie": f"sdata={self._issue_session()}; Path=/; HttpOnly"},
+        )
+
+    def _issue_session(self) -> str:
+        """Create and remember a session token; return it for a ``Set-Cookie``."""
+        token = os.urandom(48).hex()
+        with self.lounge._lock:
+            self.lounge._sessions[token] = time.time()
+        return token
 
     def _handle_login(self, form: dict[str, list[str]]) -> None:
         """Handle the two-step X_Login handshake.
@@ -695,12 +727,9 @@ class PureHandler(BaseHTTPRequestHandler):
             self._xml(soap("Login", f"<pure:Response>{SESSION_KEY}</pure:Response>"))
         elif len(credential) == CRED_LEN_PHASE_2:
             # Session established: hand out a local, server-side session token.
-            token = os.urandom(48).hex()
-            with self.lounge._lock:
-                self.lounge._sessions[token] = time.time()
             self._xml(
                 soap("Login"),
-                {"Set-Cookie": f"sdata={token}; Path=/; HttpOnly"},
+                {"Set-Cookie": f"sdata={self._issue_session()}; Path=/; HttpOnly"},
             )
         else:
             # Unknown/empty credential: still answer so the radio proceeds, but
@@ -830,8 +859,13 @@ class PureHandler(BaseHTTPRequestHandler):
         ):
             # Retired features (favourites sync, registration, music-store
             # purchases, applet management): acknowledge, store nothing locally.
+            # Include a <pure:Response> and a Set-Cookie, because the firmware's
+            # x*.c handlers treat a reply lacking either as incomplete and retry.
             log.debug("ignoring retired action %s (acknowledged)", action)
-            self._xml(soap(action))
+            self._xml(
+                soap(action, "<pure:Response></pure:Response>"),
+                {"Set-Cookie": f"sdata={self._issue_session()}; Path=/; HttpOnly"},
+            )
             return
 
         # Unknown action: still return a well-formed (empty) response so the
