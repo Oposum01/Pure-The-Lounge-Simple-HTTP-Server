@@ -19,6 +19,36 @@
 > Corrects the old README claim that this is "AlphaMosaic VideoCore / META122
 > with nearly unknown architecture". It is META, and it is well tooled.
 
+### Firmware variants — versions matter
+The `conwy` app has several builds, and **the login reply the radio accepts
+depends on the build**. Always confirm which one you are targeting:
+
+| Source | Version string(s) | Build |
+|---|---|---|
+| `conwy.app.elf` in this repo (RE target) | `2.53.1.65.0.0.008`, `2.53.1.65.008 v5.1_US` | 008 (US) |
+| `hardware/telnetd_image_v7.bin` | `2.53.1.65.0.0.005`, `2.53.1.65.005 v5.1a` | 005 (EU) |
+| A real Siesta Flow seen in the field | `2.53.1.65.0.0.001` | 001 |
+
+A radio on build 001 does **not** accept the byte-identical phase-1 reply that
+works for builds 005/008: it re-sends phase 1 (fresh credential each time) six
+times, then falls back to looping `X_RegisterDevice`. Matching the captured
+portal exactly (body, headers, `Connection: keep-alive`) is necessary but not
+sufficient if the device build differs.
+
+### Reading a radio's identity from `X_RegisterDevice`
+The `pure:DeviceObject` posted by `X_RegisterDevice` is
+`base64(Blowfish-CBC(zero IV, device key, "model&MAC&buildhex&version&name"))`
+— the same constant device key as the Lounge credential. Decrypting one from
+the field yielded, e.g.:
+
+```
+Siesta Flow&0021E887D63D&080805171A311F270100280DFFFFA3FF&2.53.1.65.0.0.001&My Siesta Flow
+```
+
+so the device model, MAC, build hash, firmware version and user-set name are all
+recoverable server-side without any extra endpoint. (The header list is
+hex-encoded; the version is the same 7-field form as the ELF's version string.)
+
 ## Tooling (all publicly available)
 | Need | Tool |
 |------|------|
