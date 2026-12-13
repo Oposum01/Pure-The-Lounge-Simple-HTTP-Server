@@ -412,6 +412,16 @@ class PureHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "pure-lounge-local/1"
     sys_version = ""
+
+    def version_string(self) -> str:
+        """Return the Server header value without a trailing space.
+
+        The base class appends ``" " + sys_version``; with an empty sys_version
+        that leaves a trailing space, which is a needless difference from the
+        captured portal's header.
+        """
+        return self.server_version
+
     # Injected as a subclass attribute by build_server() before use.
     lounge: ClassVar[Lounge]
 
@@ -425,6 +435,20 @@ class PureHandler(BaseHTTPRequestHandler):
         self.connection.settimeout(30)
         # Set by _send(); read by _serve() to log the status code.
         self._status_code = 0
+        log.debug(
+            "connection opened from %s:%d",
+            self.client_address[0],
+            self.client_address[1],
+        )
+
+    def finish(self) -> None:
+        """Log the connection closing (so a capture shows reuse vs. reconnect)."""
+        log.debug(
+            "connection closed from %s:%d",
+            self.client_address[0],
+            self.client_address[1],
+        )
+        super().finish()
 
     def handle_one_request(self) -> None:
         """Handle one request, tolerating the radio resetting the connection.
@@ -500,15 +524,22 @@ class PureHandler(BaseHTTPRequestHandler):
             for key, value in (extra or {}).items():
                 self.send_header(key, value)
             self.send_header("X-Powered-By", "ASP.NET")
+            # Capture the exact header block (status line + Server + Date + the
+            # above) before end_headers() flushes and clears the buffer, so
+            # --debug shows precisely what went on the wire.
+            raw_headers = b"".join(self._headers_buffer)  # type: ignore[attr-defined]
             self.end_headers()
             if self.command != "HEAD" and body:
                 self.wfile.write(body)
             if log.isEnabledFor(logging.DEBUG):
-                hdrs = self._headers_buffer_hint(extra)
                 log.debug(
-                    "response %d %s (%d bytes body):\n%s",
+                    "response %d raw headers:\n%s",
                     status,
-                    hdrs,
+                    raw_headers.decode("latin1"),
+                )
+                log.debug(
+                    "response %d body (%d bytes):\n%s",
+                    status,
                     len(body),
                     body.decode("utf-8", "replace"),
                 )
@@ -523,14 +554,6 @@ class PureHandler(BaseHTTPRequestHandler):
     def _xml(self, body: bytes, extra: dict[str, str] | None = None) -> None:
         """Send a 200 response carrying a SOAP/XML body."""
         self._send(200, body, "text/xml; charset=UTF-8", extra)
-
-    @staticmethod
-    def _headers_buffer_hint(extra: dict[str, str] | None) -> str:
-        """Summarise the notable response headers for the --debug log line."""
-        parts = ["Content-Type: text/xml"]
-        for key, value in (extra or {}).items():
-            parts.append(f"{key}: {value}")
-        return "[" + "; ".join(parts) + "]"
 
     # -- routing -----------------------------------------------------------
 
@@ -564,7 +587,11 @@ class PureHandler(BaseHTTPRequestHandler):
         what = describe_request(method, parsed.path, qs)
         if log.isEnabledFor(logging.DEBUG):
             log.debug(
-                "request from %s: %s %s", self.client_address[0], method, self.path
+                "request from %s:%d: %s %s",
+                self.client_address[0],
+                self.client_address[1],
+                method,
+                self.path,
             )
             for key, value in self.headers.items():
                 log.debug("  %s: %s", key, value)
@@ -1265,6 +1292,11 @@ def main(argv: list[str] | None = None) -> int:
         else (args.radio_url or "(no stream configured)")
     )
     log.info("serving on http://%s:%d (radio plays: %s)", args.host, args.port, plays)
+    log.info(
+        "running %s (modified %s)",
+        os.path.abspath(__file__),
+        time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(os.path.getmtime(__file__))),
+    )
     log.info(
         "waiting for the radio; each request will be logged below "
         "(use --debug for detail)"
