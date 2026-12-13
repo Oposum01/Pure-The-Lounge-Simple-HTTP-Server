@@ -31,6 +31,9 @@ CRED_POST_REGISTER = "A" * 86 + "%3D%3D"
 # The 76-char session login sent once the register ack is accepted; 74 base64
 # chars plus "==" decode to 56 bytes.
 CRED_SESSION = "A" * 74 + "%3D%3D"
+# Any other real-sized session credential must also get the cookie; this
+# guards against a new firmware state producing a different length.
+CRED_OTHER_SESSION = "A" * 96
 HOST = "radio.thelounge.com"
 
 
@@ -124,6 +127,19 @@ class ServerTest(unittest.TestCase):
         self.assertIn("sdata=", cookie)
         self.assertIn("expires=", cookie)
         self.assertIn("path=/", cookie)
+
+    def test_other_session_credential_gets_cookie(self):
+        # The server must not need to know every credential length the
+        # firmware can produce. Anything at least one Blowfish block long and
+        # not phase 1/2 is treated as a session-completing login.
+        resp, data = self.login(CRED_OTHER_SESSION)
+        self.assertEqual(resp.status, 200)
+        self.assertIn(b"X_LoginResponse", data)
+        self.assertIn(b"<pure:NetworkId>1</pure:NetworkId>", data)
+        self.assertIn(
+            f"<pure:Response>{pls.SESSION_KEY}</pure:Response>".encode(), data
+        )
+        self.assertIn("sdata=", resp.getheader("Set-Cookie", ""))
 
     def test_phase1_matches_captured_portal_exactly(self):
         # The radio's old libneon HTTP client rejects a phase-1 reply that does
@@ -349,7 +365,12 @@ class ServerTest(unittest.TestCase):
         # The session-completing X_Login replies (phase 2 and the 88-char
         # post-registration login) must contain both an X_LoginResponse and a
         # Set-Cookie header (0x100b574c/0x100b600c).
-        for cred in (CRED_PHASE_2, CRED_POST_REGISTER, CRED_SESSION):
+        for cred in (
+            CRED_PHASE_2,
+            CRED_POST_REGISTER,
+            CRED_SESSION,
+            CRED_OTHER_SESSION,
+        ):
             resp, data = self.login(cred)
             self.assertIn(b"X_LoginResponse", data)
             self.assertIn("sdata=", resp.getheader("Set-Cookie", ""))

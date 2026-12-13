@@ -80,20 +80,19 @@ DEFAULT_PORT = 80
 # CredentialObject the radio sends:
 #   phase 1 -> 128 chars -> reply with the 64-char session key (SESSION_KEY)
 #   phase 2 -> 140 chars -> reply with an empty X_LoginResponse + Set-Cookie
-#   post-registration -> 88 chars -> same completion callback as phase 2
-# The 88-char login is what an unregistered radio sends immediately after its
-# X_RegisterDevice ack; the firmware checks it for X_LoginResponse + Set-Cookie,
-# so answering without a cookie sends it back to registration (observed loop).
-# (Lengths measured from the capture and from a live build-001 radio.)
+# Everything else the radio sends is a session-completing login: 88 chars when
+# the register ack is only partially accepted, 76 chars (56-byte plaintext)
+# once it is accepted, and potentially other sizes in other states. Those all
+# need the combined reply (X_LoginResponse + NetworkId/Response + Set-Cookie).
+# Only phase 1 and the captured phase-2 body are special-cased; the rest is
+# length-independent so a new firmware state cannot put us back in a loop.
 CRED_LEN_PHASE_1 = 128
 CRED_LEN_PHASE_2 = 140
-# Two post-registration sizes have been seen from a live build-001 radio:
-# 88 chars when the register ack is only partially accepted, and 76 chars
-# (56-byte plaintext) once the ack is accepted and the radio establishes the
-# session. Both must get the session-completing reply (X_LoginResponse +
-# NetworkId/Response + Set-Cookie) or the radio falls back to registering.
 CRED_LEN_POST_REGISTER = 88
 CRED_LEN_SESSION = 76
+# A real credential is at least a few Blowfish blocks; keep junk/short values
+# in the no-session branch.
+CRED_LEN_MIN_SESSION = 64
 
 # The portal's network id. The firmware stores it as a string, but downstream
 # code likely treats it as an integer; a numeric value is safer than a word.
@@ -857,12 +856,12 @@ class PureHandler(BaseHTTPRequestHandler):
 
         * phase 1 (128-char credential): reply with :data:`SESSION_KEY`;
         * phase 2 (140-char credential): reply with an empty ``X_LoginResponse``
-          and a ``Set-Cookie: sdata=…`` header;
-        * post-registration (88-char credential): same reply as phase 2;
-        * post-registration session (76-char credential): the same combined
-          reply again. An unregistered radio sends the 88-char form first; once
-          the register ack is accepted it sends the 76-char session login.
-          Either one without the cookie loops back to registration.
+          and a ``Set-Cookie: sdata=…`` header, exactly as captured;
+        * every other real credential (88, 76, and anything else at least
+          :data:`CRED_LEN_MIN_SESSION` long): the combined reply —
+          ``X_LoginResponse`` with ``NetworkId``/``Response`` children plus the
+          cookie. The radio sends different lengths depending on how far the
+          registration got; they all use the same completion check.
 
         Args:
             form: the parsed POST body.
@@ -874,15 +873,22 @@ class PureHandler(BaseHTTPRequestHandler):
             log.info("login phase 1 (128-char credential) -> sending session key")
         elif len(credential) == CRED_LEN_PHASE_2:
             log.info("login phase 2 (140-char credential) -> establishing session")
-        elif len(credential) == CRED_LEN_POST_REGISTER:
-            log.info(
-                "post-registration login (88-char credential) -> establishing session"
-            )
-        elif len(credential) == CRED_LEN_SESSION:
-            log.info(
-                "post-registration session login (76-char credential) -> "
-                "establishing session"
-            )
+        elif len(credential) >= CRED_LEN_MIN_SESSION:
+            if len(credential) == CRED_LEN_POST_REGISTER:
+                log.info(
+                    "post-registration login (88-char credential) -> "
+                    "establishing session"
+                )
+            elif len(credential) == CRED_LEN_SESSION:
+                log.info(
+                    "post-registration session login (76-char credential) -> "
+                    "establishing session"
+                )
+            else:
+                log.info(
+                    "login (%d-char credential) -> session-completing reply",
+                    len(credential),
+                )
         else:
             log.info("login with unexpected credential length %d", len(credential))
         # With the recovered key we can also show the (binary) plaintext.
@@ -900,12 +906,12 @@ class PureHandler(BaseHTTPRequestHandler):
             # Session established: hand out a local, server-side session token.
             # Format mirrors the capture: sdata=<value>; expires=…; path=/
             self._xml(soap("Login"), {"Set-Cookie": self._session_cookie()})
-        elif len(credential) in (CRED_LEN_POST_REGISTER, CRED_LEN_SESSION):
-            # The post-registration logins are checked by more than one
-            # completion path in the firmware (xlogin.c / xregisterdevice.c):
-            # some accept an empty X_LoginResponse + Set-Cookie, others require
-            # a non-empty NetworkId or a decryptable Response. Supply all three
-            # so the radio cannot fall back to X_RegisterDevice again.
+        elif len(credential) >= CRED_LEN_MIN_SESSION:
+            # Every session-completing login is checked by one of the
+            # firmware's two predicates (xlogin.c phase 2, or xregisterdevice.c
+            # NetworkId/Response). Supply all the completion elements so the
+            # radio cannot fall back to X_RegisterDevice again, regardless of
+            # which credential length this firmware state produced.
             self._xml(
                 soap(
                     "Login",
@@ -915,7 +921,7 @@ class PureHandler(BaseHTTPRequestHandler):
                 {"Set-Cookie": self._session_cookie()},
             )
         else:
-            # Unknown/empty credential: still answer so the radio proceeds, but
+            # Junk/empty credential: still answer so the radio proceeds, but
             # don't hand out a session.
             self._xml(soap("Login"))
 
