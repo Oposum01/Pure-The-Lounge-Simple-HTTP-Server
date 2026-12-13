@@ -11,6 +11,7 @@ import sys
 import threading
 import unittest
 from http.client import HTTPConnection
+from urllib.parse import unquote
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import pure_lounge_server as pls
@@ -83,6 +84,19 @@ class ServerTest(unittest.TestCase):
         resp, _ = self.login("short")
         self.assertEqual(resp.status, 200)
         self.assertIsNone(resp.getheader("Set-Cookie"))
+
+    def test_plus_in_credential_not_double_decoded(self):
+        # The radio URL-encodes '+' and '/' in pure:CredentialObject as %2B/%2F.
+        # The server must percent-decode exactly once: decoding the body before
+        # parse_qs made a literal '+' become a space, corrupting the base64 and
+        # breaking the (debug) decode of otherwise-valid credentials.
+        cred = CRED_PHASE_1  # contains %2B and %2F
+        body = f"action=X_Login&pure:CredentialObject={cred}&pure:MAC=00&pure:PV=2"
+        parsed = pls.parse_qs(body, keep_blank_values=True)
+        got = pls._first(parsed, "pure:CredentialObject")
+        self.assertNotIn(" ", got)
+        self.assertEqual(got, unquote(cred))
+        self.assertIsNotNone(pls.decode_credential(got))
 
     def test_unknown_post_action_acknowledged(self):
         # Non-login POSTs are answered with a valid SOAP ack (never 400) so the

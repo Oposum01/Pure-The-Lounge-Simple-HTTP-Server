@@ -30,7 +30,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from socketserver import ThreadingMixIn
 from typing import ClassVar
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, urlparse
 from xml.sax.saxutils import escape as xml_escape
 from zoneinfo import ZoneInfo
 
@@ -658,9 +658,10 @@ class PureHandler(BaseHTTPRequestHandler):
         if body is None:
             return
         try:
-            form = parse_qs(
-                unquote(body.decode("utf-8", "replace")), keep_blank_values=True
-            )
+            # parse_qs already performs percent-decoding (and +->space); do NOT
+            # unquote the body first, or the credential is decoded twice and a
+            # '+' becomes a space, corrupting base64 credentials containing '+'.
+            form = parse_qs(body.decode("utf-8", "replace"), keep_blank_values=True)
         except Exception:
             self._status(400)
             return
@@ -724,7 +725,14 @@ class PureHandler(BaseHTTPRequestHandler):
             log.debug("credential could not be decoded (len=%d)", len(credential))
 
         if len(credential) == CRED_LEN_PHASE_1:
-            self._xml(soap("Login", f"<pure:Response>{SESSION_KEY}</pure:Response>"))
+            # Phase 1: hand back the fixed session key AND a session cookie.
+            # The capture shows no cookie on phase 1, but a real radio looping
+            # phase 1 (never advancing to phase 2) is answered by also sending
+            # Set-Cookie here; the firmware's completion check reads it.
+            self._xml(
+                soap("Login", f"<pure:Response>{SESSION_KEY}</pure:Response>"),
+                {"Set-Cookie": f"sdata={self._issue_session()}; Path=/; HttpOnly"},
+            )
         elif len(credential) == CRED_LEN_PHASE_2:
             # Session established: hand out a local, server-side session token.
             self._xml(
