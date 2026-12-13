@@ -139,15 +139,14 @@ class ServerTest(unittest.TestCase):
 
     def test_session_login_after_registration_returns_cookie(self):
         # Once the register ack is accepted the radio sends a 76-char
-        # credential. It still needs the session-completing reply; without it
-        # the radio registers again.
+        # credential. It is the normal session login, so it gets the exact
+        # captured phase-2 body: empty X_LoginResponse, 312 bytes, + cookie.
         resp, data = self.login(CRED_SESSION)
         self.assertEqual(resp.status, 200)
         self.assertIn(b"X_LoginResponse", data)
-        self.assertIn(b"<pure:NetworkId>1</pure:NetworkId>", data)
-        self.assertIn(
-            f"<pure:Response>{pls.SESSION_KEY}</pure:Response>".encode(), data
-        )
+        self.assertNotIn(b"<pure:NetworkId>", data)
+        self.assertNotIn(b"<pure:Response>", data)
+        self.assertEqual(len(data), 312, data)
         cookie = resp.getheader("Set-Cookie", "")
         self.assertIn("sdata=", cookie)
         self.assertIn("expires=", cookie)

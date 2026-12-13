@@ -79,12 +79,11 @@ DEFAULT_PORT = 80
 # CredentialObject the radio sends:
 #   phase 1 -> 128 chars -> reply with the 64-char session key (SESSION_KEY)
 #   phase 2 -> 140 chars -> reply with an empty X_LoginResponse + Set-Cookie
-# Everything else the radio sends is a session-completing login: 88 chars when
-# the register ack is only partially accepted, 76 chars (56-byte plaintext)
-# once it is accepted, and potentially other sizes in other states. Those all
-# need the combined reply (X_LoginResponse + NetworkId/Response + Set-Cookie).
-# Only phase 1 and the captured phase-2 body are special-cased; the rest is
-# length-independent so a new firmware state cannot put us back in a loop.
+# The 76-char (56-byte plaintext) session login that follows an accepted
+# register ack gets the same exact 312-byte phase-2 body plus the cookie.
+# The 88-char fallback (and any other real size) gets the combined
+# X_LoginResponse + NetworkId/Response + Set-Cookie reply, because it may be
+# handled by the register-style completion test.
 CRED_LEN_PHASE_1 = 128
 CRED_LEN_PHASE_2 = 140
 CRED_LEN_POST_REGISTER = 88
@@ -888,11 +887,12 @@ class PureHandler(BaseHTTPRequestHandler):
         * phase 1 (128-char credential): reply with :data:`SESSION_KEY`;
         * phase 2 (140-char credential): reply with an empty ``X_LoginResponse``
           and a ``Set-Cookie: sdata=…`` header, exactly as captured;
-        * every other real credential (88, 76, and anything else at least
-          :data:`CRED_LEN_MIN_SESSION` long): the combined reply —
-          ``X_LoginResponse`` with ``NetworkId``/``Response`` children plus the
-          cookie. The radio sends different lengths depending on how far the
-          registration got; they all use the same completion check.
+        * the 76-char session login: the same exact phase-2 shape. This is the
+          normal session login after registration; adding extra children to
+          the ``X_LoginResponse`` makes the firmware reject it;
+        * any other real credential (88 or an unrecognised size) at least
+          :data:`CRED_LEN_MIN_SESSION` long: the combined reply, because the
+          register-style completion test may be in play.
 
         Args:
             form: the parsed POST body.
@@ -933,9 +933,10 @@ class PureHandler(BaseHTTPRequestHandler):
             # Phase 1: hand back the fixed session key and NO cookie, exactly as
             # the captured portal did (its phase-1 reply had no Set-Cookie).
             self._xml(soap("Login", f"<pure:Response>{SESSION_KEY}</pure:Response>"))
-        elif len(credential) == CRED_LEN_PHASE_2:
+        elif len(credential) in (CRED_LEN_PHASE_2, CRED_LEN_SESSION):
             # Session established: hand out a local, server-side session token.
-            # Format mirrors the capture: sdata=<value>; expires=…; path=/
+            # The 76-char session login gets the same exact 312-byte body as the
+            # captured phase 2; extra children make the firmware reject it.
             self._xml(soap("Login"), {"Set-Cookie": self._session_cookie()})
         elif len(credential) >= CRED_LEN_MIN_SESSION:
             # Every session-completing login is checked by one of the
