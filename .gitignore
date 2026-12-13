@@ -18,3 +18,4 @@ emu-harness/encrypt.o
 hardware/*backup*.bin
 hardware/*dump*.bin
 hardware/probe*.bin
+hardware/logging_image.bin
