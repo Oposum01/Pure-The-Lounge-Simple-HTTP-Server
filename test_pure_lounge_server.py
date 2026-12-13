@@ -78,7 +78,27 @@ class ServerTest(unittest.TestCase):
         self.assertIn(b"X_LoginResponse", data)
         cookie = resp.getheader("Set-Cookie", "")
         self.assertIn("sdata=", cookie)
-        self.assertIn("HttpOnly", cookie)
+        # Format mirrors the captured portal: expires=…; path=/
+        self.assertIn("expires=", cookie)
+        self.assertIn("path=/", cookie)
+        # Captured phase-2 body is the self-closing empty X_LoginResponse
+        # (312 bytes); a non-self-closing form changes the length.
+        self.assertEqual(len(data), 312, data)
+
+    def test_phase1_matches_captured_portal_exactly(self):
+        # The radio's old libneon HTTP client rejects a phase-1 reply that does
+        # not look like the captured portal's: it needs Connection: keep-alive
+        # and the nginx/ASP.NET header set, and the captured phase-1 reply had
+        # NO Set-Cookie. Getting this wrong makes the radio retry phase 1
+        # forever and never send phase 2.
+        resp, _ = self.login(CRED_PHASE_1)
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(resp.getheader("Connection"), "keep-alive")
+        self.assertEqual(resp.getheader("Cache-Control"), "private")
+        self.assertEqual(resp.getheader("Accept-Ranges"), "bytes")
+        self.assertEqual(resp.getheader("X-Powered-By"), "ASP.NET")
+        self.assertIsNotNone(resp.getheader("Ext"))
+        self.assertIsNone(resp.getheader("Set-Cookie"))
 
     def test_unknown_credential_still_acked_without_cookie(self):
         resp, _ = self.login("short")

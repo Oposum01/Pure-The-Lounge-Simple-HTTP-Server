@@ -27,6 +27,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
+from email.utils import formatdate
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from socketserver import ThreadingMixIn
 from typing import ClassVar
@@ -195,14 +196,14 @@ def soap(action: str, inner: str = "") -> bytes:
 
     Returns:
         The full envelope encoded as UTF-8 bytes.
+
+    An empty body is written as a self-closing element (``<u:X_LoginResponse
+    … />``), exactly as the captured portal did for its empty replies, so the
+    reply is byte-for-byte identical (including Content-Length).
     """
     tag = _response_element(action)
-    resp = (
-        f"<u:{tag} "
-        'xmlns:u="urn:schemas-upnp-org:service:ContentDirectory:1">'
-        f"{inner}"
-        f"</u:{tag}>"
-    )
+    ns = 'xmlns:u="urn:schemas-upnp-org:service:ContentDirectory:1"'
+    resp = f"<u:{tag} {ns}>{inner}</u:{tag}>" if inner else f"<u:{tag} {ns} />"
     return SOAP_ENV.format(body=resp).encode("utf-8")
 
 
@@ -471,26 +472,34 @@ class PureHandler(BaseHTTPRequestHandler):
     ) -> None:
         """Write a complete HTTP response.
 
-        Adds Content-Length, ``Cache-Control: no-store`` (the radio is the only
-        consumer; caching must never surprise it) and ``nosniff``. Records the
-        status for the request log and logs the body under ``--debug``. A
-        client that has already hung up is tolerated silently.
+        Sends the same header set, in the same order, as the original portal in
+        the capture: ``Connection: keep-alive``, ``Cache-Control: private``,
+        ``Accept-Ranges: bytes``, ``Ext:`` and ``X-Powered-By: ASP.NET``. The
+        radio's HTTP client (an old libneon) is picky; most importantly it needs
+        the explicit ``Connection: keep-alive`` or it treats the reply as
+        incomplete and retries the request. Records the status for the request
+        log and logs the body under ``--debug``; a client that has already hung
+        up is tolerated silently.
 
         Args:
             status: HTTP status code.
             body: response body bytes.
             ctype: Content-Type header value.
-            extra: any additional headers to add.
+            extra: any additional headers (e.g. ``Set-Cookie``), sent after the
+                fixed portal headers and before ``X-Powered-By``.
         """
         try:
             self.send_response(status)
             self._status_code = status
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Connection", "keep-alive")
+            self.send_header("Cache-Control", "private")
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Ext", "")
             for key, value in (extra or {}).items():
                 self.send_header(key, value)
+            self.send_header("X-Powered-By", "ASP.NET")
             self.end_headers()
             if self.command != "HEAD" and body:
                 self.wfile.write(body)
@@ -725,19 +734,18 @@ class PureHandler(BaseHTTPRequestHandler):
             log.debug("credential could not be decoded (len=%d)", len(credential))
 
         if len(credential) == CRED_LEN_PHASE_1:
-            # Phase 1: hand back the fixed session key AND a session cookie.
-            # The capture shows no cookie on phase 1, but a real radio looping
-            # phase 1 (never advancing to phase 2) is answered by also sending
-            # Set-Cookie here; the firmware's completion check reads it.
-            self._xml(
-                soap("Login", f"<pure:Response>{SESSION_KEY}</pure:Response>"),
-                {"Set-Cookie": f"sdata={self._issue_session()}; Path=/; HttpOnly"},
-            )
+            # Phase 1: hand back the fixed session key and NO cookie, exactly as
+            # the captured portal did (its phase-1 reply had no Set-Cookie).
+            self._xml(soap("Login", f"<pure:Response>{SESSION_KEY}</pure:Response>"))
         elif len(credential) == CRED_LEN_PHASE_2:
             # Session established: hand out a local, server-side session token.
+            # Format mirrors the capture: sdata=<value>; expires=…; path=/
+            expires = formatdate(time.time() + 86400, usegmt=True)
             self._xml(
                 soap("Login"),
-                {"Set-Cookie": f"sdata={self._issue_session()}; Path=/; HttpOnly"},
+                {
+                    "Set-Cookie": f"sdata={self._issue_session()}; expires={expires}; path=/"
+                },
             )
         else:
             # Unknown/empty credential: still answer so the radio proceeds, but

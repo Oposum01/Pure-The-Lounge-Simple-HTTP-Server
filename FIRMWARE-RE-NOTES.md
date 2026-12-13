@@ -108,6 +108,28 @@ A working server only needs to echo these (as `pure_lounge_server.py` does); it
 does not need the device key. Recovering the *device* key would require reading
 the radio's NVS (flash), which is out of scope for the network-only approach.
 
+### The radio's HTTP client is picky (libneon)
+The firmware talks HTTP through an old **libneon** (`libneon.so.26` in the
+rootfs). It is not tolerant of a "plain" HTTP/1.1 reply: it needs the portal's
+exact response framing, or it treats the reply as incomplete and re-sends the
+same request. This shows up as an endless **login-phase-1 loop** (the radio
+repeats phase 1 with a fresh credential every 1–2 s, never sends phase 2, then
+falls back to `X_RegisterDevice`). The reply must match the capture
+(`Siesta-Flow-after-coldboot-play-lounge.pcap`) apart from `Server`/`Date`:
+
+- **`Connection: keep-alive` must be present explicitly.** This is the one that
+  matters: the original portal sent it, and a reply without it is rejected.
+- Header set/order: `Content-Type`, `Content-Length`, `Connection: keep-alive`,
+  `Cache-Control: private`, `Accept-Ranges: bytes`, `Ext:` (empty),
+  [`Set-Cookie`], `X-Powered-By: ASP.NET`.
+- **Empty response elements are self-closing**: `<u:X_LoginResponse
+  xmlns:u="…" />` (312-byte phase-2 body), not `<u:X_LoginResponse …></u:…>`.
+- Phase 1's reply carries **no** `Set-Cookie`; phase 2's carries
+  `Set-Cookie: sdata=…; expires=…; path=/`.
+
+The session value (`pure:Response` / `sdata`) is not validated for format by
+the firmware; the framing is what it checks.
+
 ### Secondary crypto (not on the login path)
 - **XTEA** in `ImaginationKLkey` code: encrypt `0x1011c304`, decrypt
   `0x1011c268`, driver `0x1011c0a8` (32 rounds, delta `0x9E3779B9`, big-endian
