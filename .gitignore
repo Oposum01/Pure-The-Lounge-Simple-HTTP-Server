@@ -29,3 +29,5 @@ emu-harness/qemu-meta-src/
 
 # build-001 firmware copy for the emulator harness
 emu-harness/conwy001.elf
+emu-harness/conwy001.dis
+emu-harness/.conwy001_metag.elf
