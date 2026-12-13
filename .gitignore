@@ -14,3 +14,7 @@ emu-harness/encrypt.o
 # tooling caches
 .mypy_cache/
 .ruff_cache/
+# local radio firmware dumps / backups (personal device; never commit)
+hardware/*backup*.bin
+hardware/*dump*.bin
+hardware/probe*.bin

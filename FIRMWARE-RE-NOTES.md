@@ -258,6 +258,24 @@ request forever — this is what makes `X_RegisterDevice` loop. Acknowledgements
 must carry a valid, device-key-encrypted `<pure:Response>…</pure:Response>` (the
 server reuses the captured session-key blob) plus a `Set-Cookie` header.
 
+### Login reply validators (v5.1 / v5.1a / v5.1_US — same code)
+The two login POSTs use **different** completion callbacks (verified in the
+build-001 dump, build 005 and build 008; the code is the same in all three):
+
+- **Phase 1** (128-char credential) — `0x100b4488` in build 001. Accepts when a
+  **`Response`** element (8 chars) has a **non-empty** value that base64-decodes
+  and decrypts under the device key (`0x100b3bf8` → `0x100b9408`, 32-byte key).
+  **No `Set-Cookie` is required** — which is why the captured phase-1 reply had
+  none and the radio still advanced to phase 2.
+- **Phase 2** (140-char credential) — `0x100b4328`. Accepts only when an
+  **`X_LoginResponse`** element (15 chars) is present **and** a `Set-Cookie`
+  header is found (`0x100b3b5c`).
+
+`X_RegisterDevice` uses the same `Response`/`NetworkId` test as the register
+section above. Because all three builds share this logic, a build-001 radio that
+loops phase 1 against a byte-identical reply is **not** a protocol-version
+difference; the cause is runtime/environmental and needs on-device logs.
+
 ### Lounge menu / Browse (DIDL-Lite)
 The "Lounge" source is the device's **favourites folder**, browsed over the UPnP
 `ContentDirectory` `Browse` action with an escaped DIDL-Lite document in

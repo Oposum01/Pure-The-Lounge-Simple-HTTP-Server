@@ -106,8 +106,12 @@ pyusb script [`dnload.py`](dnload.py):
 
 ```bash
 python3 -m venv venv && venv/bin/pip install pyusb
-venv/bin/python -I dnload.py telnetd_image_v7.bin     # ~445 s, ~9 KiB/s
+venv/bin/python -I dnload.py telnetd_image_v7.bin --pid 0x0141   # ~445 s, ~9 KiB/s
 ```
+
+Pass `--pid` to match the ID `dfu-util`/`lsusb` reports for your unit (the notes
+above use `0x0158`; the field radio enumerated as `0x0141`). `--vid` defaults to
+`0x149a` and `--block` to 528.
 
 It first cleans DFU status to idle (ABORT + a read‑only block‑0 UPLOAD + ABORT
 until `bStatus=0,bState=2`), then writes block‑sequentially with a GETSTATUS
