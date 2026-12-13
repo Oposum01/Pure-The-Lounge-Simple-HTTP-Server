@@ -18,6 +18,7 @@ from __future__ import annotations  # PEP 604 "X | None" annotations on Python 3
 import argparse
 import base64
 import binascii
+import contextlib
 import logging
 import os
 import re
@@ -472,6 +473,8 @@ class PureHandler(BaseHTTPRequestHandler):
 
     # Injected as a subclass attribute by build_server() before use.
     lounge: ClassVar[Lounge]
+    # Provided by BaseHTTPRequestHandler at runtime; declared for type checkers.
+    _headers_buffer: list[bytes]
 
     # -- connection handling ----------------------------------------------
 
@@ -481,6 +484,10 @@ class PureHandler(BaseHTTPRequestHandler):
         # Without a timeout a half-open socket could hold a worker thread
         # (and its file descriptors) forever.
         self.connection.settimeout(30)
+        # The radio's old libneon client is sensitive to a reply being split
+        # across TCP segments; disable Nagle and write headers+body in one send.
+        with contextlib.suppress(OSError):
+            self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         # Set by _send(); read by _serve() to log the status code.
         self._status_code = 0
         log.debug(
@@ -573,12 +580,18 @@ class PureHandler(BaseHTTPRequestHandler):
                 self.send_header(key, value)
             self.send_header("X-Powered-By", "ASP.NET")
             # Capture the exact header block (status line + Server + Date + the
-            # above) before end_headers() flushes and clears the buffer, so
-            # --debug shows precisely what went on the wire.
-            raw_headers = b"".join(self._headers_buffer)  # type: ignore[attr-defined]
-            self.end_headers()
-            if self.command != "HEAD" and body:
-                self.wfile.write(body)
+            # above) before it is cleared, so --debug shows precisely what went
+            # on the wire. The trailing CRLF terminates the header block.
+            hdr_buf = self._headers_buffer
+            raw_headers = b"".join(hdr_buf) + b"\r\n"
+            # Write the status line, headers and body in a single send rather
+            # than flush_headers() + a second body write: the captured portal
+            # sent each reply as one TCP segment, and the radio's client is
+            # happier with that.
+            hdr_buf.clear()
+            payload = raw_headers if self.command == "HEAD" else raw_headers + body
+            self.wfile.write(payload)
+            self.wfile.flush()
             if log.isEnabledFor(logging.DEBUG):
                 log.debug(
                     "response %d raw headers:\n%s",
