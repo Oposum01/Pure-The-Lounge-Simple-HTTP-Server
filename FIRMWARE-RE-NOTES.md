@@ -149,6 +149,9 @@ replacement server only needs to echo the two handshake replies, which it does.
   radio had registered in an earlier session. The 88-char exchange can be
   validated by either xlogin.c's phase-2 test or the xregisterdevice.c
   `NetworkId`/`Response` test, so supply both.
+- Post-registration session (76-char cred, 56-byte plaintext) → the same
+  combined reply. A live build-001 radio sends this once it accepts the
+  register ack; treating it as unknown sends it back to registration.
 
 A working server only needs to echo these (as `pure_lounge_server.py` does); it
 does not need the device key. Recovering the *device* key would require reading
@@ -278,13 +281,15 @@ the build-001 dump, build 005 and build 008; the code is the same in all three):
 - **Phase 2** (140-char credential) — `0x100b4328`. Accepts only when an
   **`X_LoginResponse`** element (15 chars) is present **and** a `Set-Cookie`
   header is found (`0x100b3b5c`).
-- **Post-registration** (88-char credential) — a live build-001 radio sends this
-  immediately after its `X_RegisterDevice` ack. Answering it as an unknown
+- **Post-registration** (88- and 76-char credentials) — a live build-001 radio
+  sends these after its `X_RegisterDevice` ack. Answering either as an unknown
   credential (empty response, no cookie) makes it re-register forever. A reply
   with only `X_LoginResponse` + `Set-Cookie` also still looped, so the
   `xregisterdevice.c` completion test (`NetworkId` or decryptable `Response`)
   matters here too: include `X_LoginResponse`, `NetworkId`, `Response` and the
-  cookie in the same reply.
+  cookie in the same reply. The 88-char form is the fallback when the register
+  ack is only partially accepted; after the ack is accepted the radio sends the
+  76-char session form.
 
 `xlogin.c` has three request builders in build 001 (`0x100b3f0c`, `0x100b406c`,
 `0x100b41cc`; descriptors in the table at `0x10205858`). Two of them pass

@@ -87,7 +87,13 @@ DEFAULT_PORT = 80
 # (Lengths measured from the capture and from a live build-001 radio.)
 CRED_LEN_PHASE_1 = 128
 CRED_LEN_PHASE_2 = 140
+# Two post-registration sizes have been seen from a live build-001 radio:
+# 88 chars when the register ack is only partially accepted, and 76 chars
+# (56-byte plaintext) once the ack is accepted and the radio establishes the
+# session. Both must get the session-completing reply (X_LoginResponse +
+# NetworkId/Response + Set-Cookie) or the radio falls back to registering.
 CRED_LEN_POST_REGISTER = 88
+CRED_LEN_SESSION = 76
 
 # The portal's network id. The firmware stores it as a string, but downstream
 # code likely treats it as an integer; a numeric value is safer than a word.
@@ -852,10 +858,11 @@ class PureHandler(BaseHTTPRequestHandler):
         * phase 1 (128-char credential): reply with :data:`SESSION_KEY`;
         * phase 2 (140-char credential): reply with an empty ``X_LoginResponse``
           and a ``Set-Cookie: sdata=…`` header;
-        * post-registration (88-char credential): same reply as phase 2. An
-          unregistered radio sends this immediately after its
-          ``X_RegisterDevice`` ack, and the same completion callback validates
-          both sizes. Without the cookie it loops back to registration.
+        * post-registration (88-char credential): same reply as phase 2;
+        * post-registration session (76-char credential): the same combined
+          reply again. An unregistered radio sends the 88-char form first; once
+          the register ack is accepted it sends the 76-char session login.
+          Either one without the cookie loops back to registration.
 
         Args:
             form: the parsed POST body.
@@ -870,6 +877,11 @@ class PureHandler(BaseHTTPRequestHandler):
         elif len(credential) == CRED_LEN_POST_REGISTER:
             log.info(
                 "post-registration login (88-char credential) -> establishing session"
+            )
+        elif len(credential) == CRED_LEN_SESSION:
+            log.info(
+                "post-registration session login (76-char credential) -> "
+                "establishing session"
             )
         else:
             log.info("login with unexpected credential length %d", len(credential))
@@ -888,12 +900,12 @@ class PureHandler(BaseHTTPRequestHandler):
             # Session established: hand out a local, server-side session token.
             # Format mirrors the capture: sdata=<value>; expires=…; path=/
             self._xml(soap("Login"), {"Set-Cookie": self._session_cookie()})
-        elif len(credential) == CRED_LEN_POST_REGISTER:
-            # The post-registration login is checked by more than one completion
-            # path in the firmware (xlogin.c / xregisterdevice.c): some accept
-            # an empty X_LoginResponse + Set-Cookie, others require a non-empty
-            # NetworkId or a decryptable Response. Supply all three so the
-            # radio cannot fall back to X_RegisterDevice again.
+        elif len(credential) in (CRED_LEN_POST_REGISTER, CRED_LEN_SESSION):
+            # The post-registration logins are checked by more than one
+            # completion path in the firmware (xlogin.c / xregisterdevice.c):
+            # some accept an empty X_LoginResponse + Set-Cookie, others require
+            # a non-empty NetworkId or a decryptable Response. Supply all three
+            # so the radio cannot fall back to X_RegisterDevice again.
             self._xml(
                 soap(
                     "Login",

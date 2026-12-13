@@ -28,6 +28,9 @@ CRED_PHASE_2 = (
 # 86 base64 chars plus "==" decode to 64 bytes; quote the padding because the
 # login helper interpolates the value straight into the form body.
 CRED_POST_REGISTER = "A" * 86 + "%3D%3D"
+# The 76-char session login sent once the register ack is accepted; 74 base64
+# chars plus "==" decode to 56 bytes.
+CRED_SESSION = "A" * 74 + "%3D%3D"
 HOST = "radio.thelounge.com"
 
 
@@ -95,6 +98,22 @@ class ServerTest(unittest.TestCase):
         # X_LoginResponse + Set-Cookie, or a non-empty NetworkId/Response.
         # Supply all of them, otherwise the radio falls back to registration.
         resp, data = self.login(CRED_POST_REGISTER)
+        self.assertEqual(resp.status, 200)
+        self.assertIn(b"X_LoginResponse", data)
+        self.assertIn(b"<pure:NetworkId>1</pure:NetworkId>", data)
+        self.assertIn(
+            f"<pure:Response>{pls.SESSION_KEY}</pure:Response>".encode(), data
+        )
+        cookie = resp.getheader("Set-Cookie", "")
+        self.assertIn("sdata=", cookie)
+        self.assertIn("expires=", cookie)
+        self.assertIn("path=/", cookie)
+
+    def test_session_login_after_registration_returns_cookie(self):
+        # Once the register ack is accepted the radio sends a 76-char
+        # credential. It still needs the session-completing reply; without it
+        # the radio registers again.
+        resp, data = self.login(CRED_SESSION)
         self.assertEqual(resp.status, 200)
         self.assertIn(b"X_LoginResponse", data)
         self.assertIn(b"<pure:NetworkId>1</pure:NetworkId>", data)
@@ -330,7 +349,7 @@ class ServerTest(unittest.TestCase):
         # The session-completing X_Login replies (phase 2 and the 88-char
         # post-registration login) must contain both an X_LoginResponse and a
         # Set-Cookie header (0x100b574c/0x100b600c).
-        for cred in (CRED_PHASE_2, CRED_POST_REGISTER):
+        for cred in (CRED_PHASE_2, CRED_POST_REGISTER, CRED_SESSION):
             resp, data = self.login(cred)
             self.assertIn(b"X_LoginResponse", data)
             self.assertIn("sdata=", resp.getheader("Set-Cookie", ""))
