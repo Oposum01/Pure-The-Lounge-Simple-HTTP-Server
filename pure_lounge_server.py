@@ -20,6 +20,7 @@ import base64
 import binascii
 import logging
 import os
+import re
 import signal
 import socket
 import sys
@@ -126,6 +127,50 @@ def decode_credential(credential: str) -> bytes | None:
 # pcap). The server does not verify the radio's credential proof — every login
 # is accepted locally — so this is simply echoed back exactly as the portal did.
 SESSION_KEY = "k+suO3y/h9YhWx9rYsfCNDKh3KXFceUkiSsuGzcf6nW9cfqWVCpPioqGqDOmntTS"
+
+
+def decode_device_object(obj: str) -> dict[str, str] | None:
+    """Decode the ``pure:DeviceObject`` a radio posts with ``X_RegisterDevice``.
+
+    The object is ``base64(Blowfish-CBC(zero IV, device key,
+    "model&MAC&build&version&name"))`` — the same constant device key as the
+    Lounge credential. Only the human-meaningful fields are returned; the MAC
+    is deliberately neither returned nor logged (see AGENTS.md).
+
+    Args:
+        obj: the ``pure:DeviceObject`` value, already URL-decoded by parse_qs.
+
+    Returns:
+        ``{"model": …, "firmware": …, "name": …}``, or ``None`` if the blob
+        cannot be decoded (e.g. ``conwy.app.elf`` is absent, so the Blowfish
+        tables are unavailable).
+    """
+    if not obj:
+        return None
+    try:
+        raw = base64.b64decode(obj + "=" * (-len(obj) % 4), validate=True)
+    except binascii.Error:
+        return None
+    if not raw or len(raw) % 8:  # Blowfish block size is 64 bits
+        return None
+    try:
+        plain = lc.Blowfish(LOUNGE_KEY).decrypt_cbc(raw)
+    except OSError:
+        return None
+    # The identity is a printable run "model&MAC&build&version&name", surrounded
+    # by an 8-byte binary preamble and trailing padding; take the longest run.
+    runs = re.findall(rb"[\x20-\x7e]{8,}", plain)
+    if not runs:
+        return None
+    fields = max(runs, key=len).decode("ascii").split("&")
+    if len(fields) < 4:
+        return None
+    return {
+        "model": fields[0],
+        "firmware": fields[3],
+        "name": fields[4] if len(fields) > 4 else "",
+    }
+
 
 log = logging.getLogger("pure-lounge")
 
@@ -342,6 +387,9 @@ class Lounge:
     # Login sessions: random token (the `sdata` cookie) -> creation time.
     # Guarded by _lock because each request runs on its own thread.
     _sessions: dict[str, float] = field(default_factory=dict)  # token -> created
+    # Firmware versions already reported by the radio, so the "recognised radio"
+    # log line is emitted once per build rather than on every register retry.
+    _device_versions: set[str] = field(default_factory=set)
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
     def station_list(self) -> list[Station]:
@@ -707,6 +755,9 @@ class PureHandler(BaseHTTPRequestHandler):
             self._handle_login(form)
             return
 
+        if action == "X_RegisterDevice":
+            self._log_firmware(_first(form, "pure:DeviceObject"))
+
         # Any other POSTed action (e.g. X_RegisterDevice/X_RegisterUser, the
         # favourites edits, music-store calls): acknowledge with the matching
         # root AND the pieces the firmware checks for completion.
@@ -728,6 +779,29 @@ class PureHandler(BaseHTTPRequestHandler):
         with self.lounge._lock:
             self.lounge._sessions[token] = time.time()
         return token
+
+    def _log_firmware(self, device_object: str) -> None:
+        """Log the radio's model and firmware version, once per version seen.
+
+        The radio sends its identity (model, MAC, build, firmware, name) in
+        ``X_RegisterDevice``; :func:`decode_device_object` extracts everything
+        but the MAC. Emitting the firmware version is valuable because the
+        Lounge protocol differs between ``conwy`` builds (v5.1 = build 001,
+        v5.1a = 005, v5.1_US = 008).
+
+        Args:
+            device_object: the ``pure:DeviceObject`` value from the POST body.
+        """
+        device = decode_device_object(device_object)
+        if device is None:
+            return
+        with self.lounge._lock:
+            if device["firmware"] in self.lounge._device_versions:
+                return
+            self.lounge._device_versions.add(device["firmware"])
+        log.info(
+            "recognised radio: %s, firmware %s", device["model"], device["firmware"]
+        )
 
     def _handle_login(self, form: dict[str, list[str]]) -> None:
         """Handle the two-step X_Login handshake.

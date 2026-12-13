@@ -443,6 +443,25 @@ class LoggingTests(unittest.TestCase):
         )
         self.assertIn("m3u", pls.describe_request("GET", "/r/27/84/8427.m3u", {}))
 
+    def test_decode_device_object(self):
+        # A real X_RegisterDevice pure:DeviceObject from a Siesta Flow. It is
+        # Blowfish-CBC under the constant device key and reveals model, build
+        # and firmware version — but the MAC must not be exposed or logged.
+        obj = unquote(
+            "olzWdSLyMILd2%2Bgvxsz0ZGQPPyeLERQeZ4QktUWI62CwzXMmJ8SyZ804GTOgcWfW"
+            "Wmhqu7NlYJZm%2BSccr1owltnP7COpnLXHbpz37poaNp%2BqqUTDd9erNCGQl5h4p4"
+            "miWblN7akHyueNw%2BEHlk6YsmTtsZ6x60FNwTwkFOPZCnhMga2bBkPoYg%3D%3D"
+        )
+        device = pls.decode_device_object(obj)
+        self.assertEqual(device["model"], "Siesta Flow")
+        self.assertEqual(device["firmware"], "2.53.1.65.0.0.001")
+        self.assertEqual(device["name"], "My Siesta Flow")
+        self.assertNotIn("0021E887D63D", str(device))
+
+    def test_decode_device_object_rejects_junk(self):
+        self.assertIsNone(pls.decode_device_object(""))
+        self.assertIsNone(pls.decode_device_object("not base64!!"))
+
 
 class MultiStationTests(unittest.TestCase):
     """--stations-dir turns several .m3u/.pls files into selectable stations."""
