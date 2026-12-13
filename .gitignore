@@ -19,3 +19,6 @@ hardware/*backup*.bin
 hardware/*dump*.bin
 hardware/probe*.bin
 hardware/logging_image.bin
+
+# local clone of the upstream repository (not part of this repo)
+upstream/
