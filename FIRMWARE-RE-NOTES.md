@@ -29,11 +29,19 @@ depends on the build**. Always confirm which one you are targeting:
 | `hardware/telnetd_image_v7.bin` | `2.53.1.65.0.0.005`, `2.53.1.65.005 v5.1a` | 005 (EU) |
 | A real Siesta Flow seen in the field | `2.53.1.65.0.0.001` | 001 |
 
-A radio on build 001 does **not** accept the byte-identical phase-1 reply that
-works for builds 005/008: it re-sends phase 1 (fresh credential each time) six
-times, then falls back to looping `X_RegisterDevice`. Matching the captured
-portal exactly (body, headers, `Connection: keep-alive`) is necessary but not
-sufficient if the device build differs.
+A build-001 radio in the field re-sends phase 1 six times (a fresh credential
+each time) and then loops `X_RegisterDevice` even though the server's reply is
+byte-identical to the capture — same body, same headers, explicit
+`Connection: keep-alive` on one reused TCP connection. Disassembly shows builds
+005 (v5.1a) and 008 (v5.1_US) have the **same login validator**, so the login
+protocol did not change between them; the cause of the 001 rejection is **not
+established** and is not explained by a build difference alone.
+
+The vendor's v5.1 updater is no longer retrievable: its host `drive.aqipa.com`
+is NXDOMAIN, no mirror is archived, and the Wayback Machine captured only the
+download pages (filenames `Windows-32-and-64-bitSiesta_Flow_V5.1.exe`, 18.45 MB;
+`Mac-onlySiesta_Flow_V5.1.dmg`, 19.05 MB), never the binaries. The only remaining
+copy of build 001 is therefore on the device itself — dump it over USB-DFU.
 
 ### Reading a radio's identity from `X_RegisterDevice`
 The `pure:DeviceObject` posted by `X_RegisterDevice` is
