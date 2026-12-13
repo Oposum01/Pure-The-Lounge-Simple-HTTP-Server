@@ -142,9 +142,10 @@ class ServerTest(unittest.TestCase):
             self.assertNotIn(b"<u:X_Response", data, action)
 
     def test_posted_action_carries_response_element_and_cookie(self):
-        # The firmware's x*.c handlers (e.g. xregisterdevice.c) treat a reply as
-        # complete only if it has BOTH a <pure:Response> element and a
-        # Set-Cookie header; without either the radio re-posts every ~2 s.
+        # The firmware's x*.c handlers (e.g. xregisterdevice.c) walk the reply's
+        # elements and only accept a <pure:Response> whose value is NON-EMPTY
+        # (it is then decrypted with the device key). An empty element, or a
+        # missing Set-Cookie, makes the radio re-post forever.
         for method, path, body in (
             ("POST", "/radioportal/content.cds?action=X_RegisterDevice", ""),
             ("POST", "/radioportal/content.cds", "action=X_RegisterDevice"),
@@ -152,7 +153,10 @@ class ServerTest(unittest.TestCase):
         ):
             resp, data = self.request(method, path, body=body)
             self.assertEqual(resp.status, 200, path)
-            self.assertIn(b"<pure:Response>", data, path)
+            self.assertNotIn(b"<pure:Response></pure:Response>", data, path)
+            self.assertIn(
+                f"<pure:Response>{pls.SESSION_KEY}</pure:Response>".encode(), data, path
+            )
             self.assertIn("sdata=", resp.getheader("Set-Cookie", ""), path)
 
     def test_oversized_body_rejected(self):

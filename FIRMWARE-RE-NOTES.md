@@ -238,6 +238,18 @@ which ignores the offset), and `GetSystemUpdateID` must use `<Id>`, not
 `GetSearchCapabilities`, `GetSortCapabilities` have **no** `X_` prefix; most
 others do (`X_GetInfoResponse`, …).
 
+### Reply completion test for `x*.c` actions (incl. `X_RegisterDevice`)
+`0x100b55ac` walks the reply's elements and treats it as success only when:
+
+- a **`Response`** element has a **non-empty** value that base64-decodes and
+  decrypts under the device key (`0x100b4ff4` → `0x100baff8`), **or**
+- a **`NetworkId`** element with a non-empty value is present.
+
+An empty `<pure:Response />` therefore fails the test, and the radio re-posts the
+request forever — this is what makes `X_RegisterDevice` loop. Acknowledgements
+must carry a valid, device-key-encrypted `<pure:Response>…</pure:Response>` (the
+server reuses the captured session-key blob) plus a `Set-Cookie` header.
+
 ### Lounge menu / Browse (DIDL-Lite)
 The "Lounge" source is the device's **favourites folder**, browsed over the UPnP
 `ContentDirectory` `Browse` action with an escaped DIDL-Lite document in

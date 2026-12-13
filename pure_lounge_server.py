@@ -762,14 +762,15 @@ class PureHandler(BaseHTTPRequestHandler):
         # favourites edits, music-store calls): acknowledge with the matching
         # root AND the pieces the firmware checks for completion.
         #
-        # xregisterdevice.c (and the other x*.c request handlers) require the
-        # reply to contain both a response element and a ``Set-Cookie`` header —
-        # the same completion test as X_Login — and carry ``Cookie: sdata=…`` on
-        # subsequent requests. Without the cookie the radio rejects the ack and
-        # re-posts, which was the observed retry loop.
+        # xregisterdevice.c validates the reply by walking its elements and
+        # treating it as success only when a <pure:Response> element has a
+        # NON-EMPTY value that decrypts under the device key (0x100b4ff4), or a
+        # NetworkId is present. An empty <pure:Response /> therefore fails and
+        # the radio re-posts forever. Send the same device-key-encrypted blob the
+        # portal sends on login, plus the Set-Cookie the completion test wants.
         log.info("radio posted %s (acknowledged)", action or "unknown action")
         self._xml(
-            soap(action or "Unknown", "<pure:Response></pure:Response>"),
+            soap(action or "Unknown", f"<pure:Response>{SESSION_KEY}</pure:Response>"),
             {"Set-Cookie": f"sdata={self._issue_session()}; Path=/; HttpOnly"},
         )
 
@@ -976,11 +977,12 @@ class PureHandler(BaseHTTPRequestHandler):
         ):
             # Retired features (favourites sync, registration, music-store
             # purchases, applet management): acknowledge, store nothing locally.
-            # Include a <pure:Response> and a Set-Cookie, because the firmware's
-            # x*.c handlers treat a reply lacking either as incomplete and retry.
+            # The reply needs a NON-EMPTY <pure:Response> that decrypts under the
+            # device key (see _handle_post) plus a Set-Cookie, or the firmware
+            # treats it as incomplete and retries.
             log.debug("ignoring retired action %s (acknowledged)", action)
             self._xml(
-                soap(action, "<pure:Response></pure:Response>"),
+                soap(action, f"<pure:Response>{SESSION_KEY}</pure:Response>"),
                 {"Set-Cookie": f"sdata={self._issue_session()}; Path=/; HttpOnly"},
             )
             return
