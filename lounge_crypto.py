@@ -136,7 +136,7 @@ class Blowfish:
         out = bytearray()
         prev = iv
         for i in range(0, len(data) - len(data) % 8, 8):
-            blk = bytes(a ^ b for a, b in zip(data[i : i + 8], prev, strict=False))
+            blk = bytes(a ^ b for a, b in zip(data[i : i + 8], prev))
             prev = self.encrypt_block(blk)
             out += prev
         return bytes(out)
@@ -146,7 +146,7 @@ class Blowfish:
         prev = iv
         for i in range(0, len(data) - len(data) % 8, 8):
             blk = self.decrypt_block(data[i : i + 8])
-            out += bytes(a ^ b for a, b in zip(blk, prev, strict=False))
+            out += bytes(a ^ b for a, b in zip(blk, prev))
             prev = data[i : i + 8]
         return bytes(out)
 
