@@ -142,10 +142,13 @@ replacement server only needs to echo the two handshake replies, which it does.
 - Phase 1 (128-char cred) → server replies with the 64-char key
   (`k+suO3…TS`, 48 raw bytes = Blowfish context size).
 - Phase 2 (140-char cred) → empty OK + `sdata` session cookie.
-- Post-registration (88-char cred) → the same empty OK + `sdata` cookie. A
+- Post-registration (88-char cred) → an OK + `sdata` cookie, but also include
+  the register-style completion elements (`NetworkId`/`Response`). A
   factory-fresh/unregistered radio sends this immediately after its
   `X_RegisterDevice` ack; it is not present in the capture because the captured
-  radio had registered in an earlier session.
+  radio had registered in an earlier session. The 88-char exchange can be
+  validated by either xlogin.c's phase-2 test or the xregisterdevice.c
+  `NetworkId`/`Response` test, so supply both.
 
 A working server only needs to echo these (as `pure_lounge_server.py` does); it
 does not need the device key. Recovering the *device* key would require reading
@@ -275,10 +278,13 @@ the build-001 dump, build 005 and build 008; the code is the same in all three):
 - **Phase 2** (140-char credential) — `0x100b4328`. Accepts only when an
   **`X_LoginResponse`** element (15 chars) is present **and** a `Set-Cookie`
   header is found (`0x100b3b5c`).
-- **Post-registration** (88-char credential) — also `0x100b4328`, i.e. the same
-  `X_LoginResponse` + `Set-Cookie` test. A live build-001 radio sends this
-  immediately after its `X_RegisterDevice` ack; answering it as an unknown
-  credential (empty response, no cookie) makes it re-register forever.
+- **Post-registration** (88-char credential) — a live build-001 radio sends this
+  immediately after its `X_RegisterDevice` ack. Answering it as an unknown
+  credential (empty response, no cookie) makes it re-register forever. A reply
+  with only `X_LoginResponse` + `Set-Cookie` also still looped, so the
+  `xregisterdevice.c` completion test (`NetworkId` or decryptable `Response`)
+  matters here too: include `X_LoginResponse`, `NetworkId`, `Response` and the
+  cookie in the same reply.
 
 `xlogin.c` has three request builders in build 001 (`0x100b3f0c`, `0x100b406c`,
 `0x100b41cc`; descriptors in the table at `0x10205858`). Two of them pass

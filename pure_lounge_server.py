@@ -869,13 +869,29 @@ class PureHandler(BaseHTTPRequestHandler):
             # Phase 1: hand back the fixed session key and NO cookie, exactly as
             # the captured portal did (its phase-1 reply had no Set-Cookie).
             self._xml(soap("Login", f"<pure:Response>{SESSION_KEY}</pure:Response>"))
-        elif len(credential) in (CRED_LEN_PHASE_2, CRED_LEN_POST_REGISTER):
-            # Session established (or a freshly registered radio completing its
-            # post-registration login): hand out a local, server-side session
-            # token. Format mirrors the capture: sdata=<value>; expires=…; path=/
+        elif len(credential) == CRED_LEN_PHASE_2:
+            # Session established: hand out a local, server-side session token.
+            # Format mirrors the capture: sdata=<value>; expires=…; path=/
             expires = formatdate(time.time() + 86400, usegmt=True)
             self._xml(
                 soap("Login"),
+                {
+                    "Set-Cookie": f"sdata={self._issue_session()}; expires={expires}; path=/"
+                },
+            )
+        elif len(credential) == CRED_LEN_POST_REGISTER:
+            # The post-registration login is checked by more than one completion
+            # path in the firmware (xlogin.c / xregisterdevice.c): some accept
+            # an empty X_LoginResponse + Set-Cookie, others require a non-empty
+            # NetworkId or a decryptable Response. Supply all three so the
+            # radio cannot fall back to X_RegisterDevice again.
+            expires = formatdate(time.time() + 86400, usegmt=True)
+            self._xml(
+                soap(
+                    "Login",
+                    "<pure:NetworkId>local</pure:NetworkId>"
+                    f"<pure:Response>{SESSION_KEY}</pure:Response>",
+                ),
                 {
                     "Set-Cookie": f"sdata={self._issue_session()}; expires={expires}; path=/"
                 },

@@ -90,18 +90,21 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(len(data), 312, data)
 
     def test_post_register_login_returns_cookie_and_ok(self):
-        # After X_RegisterDevice the radio sends an 88-char credential. Build
-        # 001's xlogin.c gives that request the same completion callback as
-        # phase 2 (0x100b4328): X_LoginResponse plus Set-Cookie. Without the
-        # cookie the radio falls back to X_RegisterDevice and loops.
+        # After X_RegisterDevice the radio sends an 88-char credential. The
+        # firmware has more than one completion path for this login: an empty
+        # X_LoginResponse + Set-Cookie, or a non-empty NetworkId/Response.
+        # Supply all of them, otherwise the radio falls back to registration.
         resp, data = self.login(CRED_POST_REGISTER)
         self.assertEqual(resp.status, 200)
         self.assertIn(b"X_LoginResponse", data)
+        self.assertIn(b"<pure:NetworkId>local</pure:NetworkId>", data)
+        self.assertIn(
+            f"<pure:Response>{pls.SESSION_KEY}</pure:Response>".encode(), data
+        )
         cookie = resp.getheader("Set-Cookie", "")
         self.assertIn("sdata=", cookie)
         self.assertIn("expires=", cookie)
         self.assertIn("path=/", cookie)
-        self.assertEqual(len(data), 312, data)
 
     def test_phase1_matches_captured_portal_exactly(self):
         # The radio's old libneon HTTP client rejects a phase-1 reply that does
