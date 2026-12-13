@@ -22,3 +22,10 @@ hardware/logging_image.bin
 
 # local clone of the upstream repository (not part of this repo)
 upstream/
+
+# local qemu-meta build (large, host-specific)
+emu-harness/qemu-meta
+emu-harness/qemu-meta-src/
+
+# build-001 firmware copy for the emulator harness
+emu-harness/conwy001.elf

@@ -89,6 +89,10 @@ CRED_LEN_PHASE_1 = 128
 CRED_LEN_PHASE_2 = 140
 CRED_LEN_POST_REGISTER = 88
 
+# The portal's network id. The firmware stores it as a string, but downstream
+# code likely treats it as an integer; a numeric value is safer than a word.
+NETWORK_ID = "1"
+
 # The credential is Blowfish-CBC under this constant key, recovered by running
 # the firmware's own key-derivation routine (0x100a8f00) in an emulator — it is
 # the same on every device. Kept here so we can *decode* what the radio sends
@@ -464,7 +468,9 @@ class PureHandler(BaseHTTPRequestHandler):
     """
 
     protocol_version = "HTTP/1.1"
-    server_version = "pure-lounge-local/1"
+    # Match the captured portal's Server header exactly. The reply body/header
+    # set is otherwise identical; old libneon is picky about the response.
+    server_version = "nginx"
     sys_version = ""
 
     def version_string(self) -> str:
@@ -781,7 +787,9 @@ class PureHandler(BaseHTTPRequestHandler):
             # Response path depends on a login session that may not exist yet
             # (an unregistered radio), so a NetworkId lets registration
             # complete on its own.
-            response_inner = "<pure:NetworkId>local</pure:NetworkId>" + response_inner
+            response_inner = (
+                f"<pure:NetworkId>{NETWORK_ID}</pure:NetworkId>" + response_inner
+            )
 
         # Any other POSTed action (e.g. X_RegisterDevice/X_RegisterUser, the
         # favourites edits, music-store calls): acknowledge with the matching
@@ -794,15 +802,22 @@ class PureHandler(BaseHTTPRequestHandler):
         log.info("radio posted %s (acknowledged)", action or "unknown action")
         self._xml(
             soap(action or "Unknown", response_inner),
-            {"Set-Cookie": f"sdata={self._issue_session()}; Path=/; HttpOnly"},
+            {"Set-Cookie": self._session_cookie()},
         )
 
     def _issue_session(self) -> str:
         """Create and remember a session token; return it for a ``Set-Cookie``."""
-        token = os.urandom(48).hex()
+        # The captured portal's sdata value is a long base64 blob (344 chars).
+        # Keep the same shape; the radio's cookie parser is happier with it.
+        token = base64.b64encode(os.urandom(256)).decode("ascii")
         with self.lounge._lock:
             self.lounge._sessions[token] = time.time()
         return token
+
+    def _session_cookie(self) -> str:
+        """Return a ``Set-Cookie`` value in the captured portal's format."""
+        expires = formatdate(time.time() + 86400, usegmt=True)
+        return f"sdata={self._issue_session()}; expires={expires}; path=/"
 
     def _log_firmware(self, device_object: str) -> None:
         """Log the radio's model and firmware version, once per version seen.
@@ -872,29 +887,20 @@ class PureHandler(BaseHTTPRequestHandler):
         elif len(credential) == CRED_LEN_PHASE_2:
             # Session established: hand out a local, server-side session token.
             # Format mirrors the capture: sdata=<value>; expires=…; path=/
-            expires = formatdate(time.time() + 86400, usegmt=True)
-            self._xml(
-                soap("Login"),
-                {
-                    "Set-Cookie": f"sdata={self._issue_session()}; expires={expires}; path=/"
-                },
-            )
+            self._xml(soap("Login"), {"Set-Cookie": self._session_cookie()})
         elif len(credential) == CRED_LEN_POST_REGISTER:
             # The post-registration login is checked by more than one completion
             # path in the firmware (xlogin.c / xregisterdevice.c): some accept
             # an empty X_LoginResponse + Set-Cookie, others require a non-empty
             # NetworkId or a decryptable Response. Supply all three so the
             # radio cannot fall back to X_RegisterDevice again.
-            expires = formatdate(time.time() + 86400, usegmt=True)
             self._xml(
                 soap(
                     "Login",
-                    "<pure:NetworkId>local</pure:NetworkId>"
+                    f"<pure:NetworkId>{NETWORK_ID}</pure:NetworkId>"
                     f"<pure:Response>{SESSION_KEY}</pure:Response>",
                 ),
-                {
-                    "Set-Cookie": f"sdata={self._issue_session()}; expires={expires}; path=/"
-                },
+                {"Set-Cookie": self._session_cookie()},
             )
         else:
             # Unknown/empty credential: still answer so the radio proceeds, but
@@ -1029,11 +1035,11 @@ class PureHandler(BaseHTTPRequestHandler):
             # retries; registration also accepts a NetworkId.
             inner = f"<pure:Response>{SESSION_KEY}</pure:Response>"
             if action == "X_RegisterDevice":
-                inner = "<pure:NetworkId>local</pure:NetworkId>" + inner
+                inner = f"<pure:NetworkId>{NETWORK_ID}</pure:NetworkId>" + inner
             log.debug("ignoring retired action %s (acknowledged)", action)
             self._xml(
                 soap(action, inner),
-                {"Set-Cookie": f"sdata={self._issue_session()}; Path=/; HttpOnly"},
+                {"Set-Cookie": self._session_cookie()},
             )
             return
 
