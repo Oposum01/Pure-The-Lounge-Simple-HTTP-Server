@@ -137,20 +137,19 @@ class ServerTest(unittest.TestCase):
         self.assertIn("expires=", cookie)
         self.assertIn("path=/", cookie)
 
-    def test_session_login_after_registration_returns_cookie(self):
+    def test_session_login_after_registration_uses_phase1_shape(self):
         # Once the register ack is accepted the radio sends a 76-char
-        # credential. It is the normal session login, so it gets the exact
-        # captured phase-2 body: empty X_LoginResponse, 312 bytes, + cookie.
+        # credential. Its completion predicate is phase 1: a non-empty
+        # <pure:Response> and NO cookie, exactly as captured (425 bytes).
         resp, data = self.login(CRED_SESSION)
         self.assertEqual(resp.status, 200)
         self.assertIn(b"X_LoginResponse", data)
+        self.assertIn(
+            f"<pure:Response>{pls.SESSION_KEY}</pure:Response>".encode(), data
+        )
         self.assertNotIn(b"<pure:NetworkId>", data)
-        self.assertNotIn(b"<pure:Response>", data)
-        self.assertEqual(len(data), 312, data)
-        cookie = resp.getheader("Set-Cookie", "")
-        self.assertIn("sdata=", cookie)
-        self.assertIn("expires=", cookie)
-        self.assertIn("path=/", cookie)
+        self.assertIsNone(resp.getheader("Set-Cookie"))
+        self.assertEqual(len(data), 425, data)
 
     def test_other_session_credential_gets_cookie(self):
         # The server must not need to know every credential length the
@@ -386,13 +385,13 @@ class ServerTest(unittest.TestCase):
             self.assertIn(b"</s:Envelope>", data, action)
 
     def test_login_accepted_requires_cookie(self):
-        # The session-completing X_Login replies (phase 2 and the 88-char
-        # post-registration login) must contain both an X_LoginResponse and a
-        # Set-Cookie header (0x100b574c/0x100b600c).
+        # The cookie-issuing X_Login replies (phase 2 and the 88-char
+        # post-registration fallback) must contain both an X_LoginResponse and
+        # a Set-Cookie header (0x100b574c/0x100b600c). The 76-char session
+        # login is the phase-1 predicate (Response, no cookie).
         for cred in (
             CRED_PHASE_2,
             CRED_POST_REGISTER,
-            CRED_SESSION,
             CRED_OTHER_SESSION,
         ):
             resp, data = self.login(cred)

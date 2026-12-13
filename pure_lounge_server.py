@@ -887,9 +887,9 @@ class PureHandler(BaseHTTPRequestHandler):
         * phase 1 (128-char credential): reply with :data:`SESSION_KEY`;
         * phase 2 (140-char credential): reply with an empty ``X_LoginResponse``
           and a ``Set-Cookie: sdata=…`` header, exactly as captured;
-        * the 76-char session login: the same exact phase-2 shape. This is the
-          normal session login after registration; adding extra children to
-          the ``X_LoginResponse`` makes the firmware reject it;
+        * the 76-char session login: the exact phase-1 shape (``Response``
+          only, no cookie). The phase-2 empty body was rejected live, so this
+          firmware state is using the phase-1 completion predicate;
         * any other real credential (88 or an unrecognised size) at least
           :data:`CRED_LEN_MIN_SESSION` long: the combined reply, because the
           register-style completion test may be in play.
@@ -933,11 +933,13 @@ class PureHandler(BaseHTTPRequestHandler):
             # Phase 1: hand back the fixed session key and NO cookie, exactly as
             # the captured portal did (its phase-1 reply had no Set-Cookie).
             self._xml(soap("Login", f"<pure:Response>{SESSION_KEY}</pure:Response>"))
-        elif len(credential) in (CRED_LEN_PHASE_2, CRED_LEN_SESSION):
+        elif len(credential) == CRED_LEN_PHASE_2:
             # Session established: hand out a local, server-side session token.
-            # The 76-char session login gets the same exact 312-byte body as the
-            # captured phase 2; extra children make the firmware reject it.
             self._xml(soap("Login"), {"Set-Cookie": self._session_cookie()})
+        elif len(credential) == CRED_LEN_SESSION:
+            # The 76-char session login uses the phase-1 completion predicate:
+            # a non-empty <pure:Response> and no cookie, exactly as captured.
+            self._xml(soap("Login", f"<pure:Response>{SESSION_KEY}</pure:Response>"))
         elif len(credential) >= CRED_LEN_MIN_SESSION:
             # Every session-completing login is checked by one of the
             # firmware's two predicates (xlogin.c phase 2, or xregisterdevice.c
