@@ -142,6 +142,11 @@ replacement server only needs to echo the two handshake replies, which it does.
 - Phase 1 (128-char cred) → server replies with the 64-char key
   (`k+suO3…TS`, 48 raw bytes = Blowfish context size).
 - Phase 2 (140-char cred) → empty OK + `sdata` session cookie.
+- Post-registration (88-char cred) → the same empty OK + `sdata` cookie. A
+  factory-fresh/unregistered radio sends this immediately after its
+  `X_RegisterDevice` ack; it is not present in the capture because the captured
+  radio had registered in an earlier session.
+
 A working server only needs to echo these (as `pure_lounge_server.py` does); it
 does not need the device key. Recovering the *device* key would require reading
 the radio's NVS (flash), which is out of scope for the network-only approach.
@@ -259,8 +264,8 @@ must carry a valid, device-key-encrypted `<pure:Response>…</pure:Response>` (t
 server reuses the captured session-key blob) plus a `Set-Cookie` header.
 
 ### Login reply validators (v5.1 / v5.1a / v5.1_US — same code)
-The two login POSTs use **different** completion callbacks (verified in the
-build-001 dump, build 005 and build 008; the code is the same in all three):
+The login request variants use **different** completion callbacks (verified in
+the build-001 dump, build 005 and build 008; the code is the same in all three):
 
 - **Phase 1** (128-char credential) — `0x100b4488` in build 001. Accepts when a
   **`Response`** element (8 chars) has a **non-empty** value that base64-decodes
@@ -270,11 +275,21 @@ build-001 dump, build 005 and build 008; the code is the same in all three):
 - **Phase 2** (140-char credential) — `0x100b4328`. Accepts only when an
   **`X_LoginResponse`** element (15 chars) is present **and** a `Set-Cookie`
   header is found (`0x100b3b5c`).
+- **Post-registration** (88-char credential) — also `0x100b4328`, i.e. the same
+  `X_LoginResponse` + `Set-Cookie` test. A live build-001 radio sends this
+  immediately after its `X_RegisterDevice` ack; answering it as an unknown
+  credential (empty response, no cookie) makes it re-register forever.
+
+`xlogin.c` has three request builders in build 001 (`0x100b3f0c`, `0x100b406c`,
+`0x100b41cc`; descriptors in the table at `0x10205858`). Two of them pass
+`0x100b4328` as the completion callback (the post-registration and
+session-completing paths); the middle one passes `0x100b4488` for the 128-char
+phase-1 path.
 
 `X_RegisterDevice` uses the same `Response`/`NetworkId` test as the register
-section above. Because all three builds share this logic, a build-001 radio that
-loops phase 1 against a byte-identical reply is **not** a protocol-version
-difference; the cause is runtime/environmental and needs on-device logs.
+section above. A real build-001 cold boot shows phase 1 repeated, then
+`X_RegisterDevice`, then the 88-char login; when the 88-char reply lacks the
+cookie, the radio loops back to `X_RegisterDevice`.
 
 ### Lounge menu / Browse (DIDL-Lite)
 The "Lounge" source is the device's **favourites folder**, browsed over the UPnP

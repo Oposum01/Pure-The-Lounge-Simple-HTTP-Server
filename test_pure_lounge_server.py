@@ -24,6 +24,10 @@ CRED_PHASE_2 = (
     "IUV2wh1r0GUbHpJhkhn%2Fr1qi6qeoJzf2ZZHnl7yq%2FHJZudYlfwHruVbKNYLvDzklPF46s4"
     "tsetNs6VjAvDf0odAVoLfJ2Any%2F2uaxy2lb0qiiltoqQHxIUdmOcNU0D2fTMKon0xIMCY%3D"
 )
+# The 88-char credential an unregistered radio posts after X_RegisterDevice.
+# 86 base64 chars plus "==" decode to 64 bytes; quote the padding because the
+# login helper interpolates the value straight into the form body.
+CRED_POST_REGISTER = "A" * 86 + "%3D%3D"
 HOST = "radio.thelounge.com"
 
 
@@ -83,6 +87,20 @@ class ServerTest(unittest.TestCase):
         self.assertIn("path=/", cookie)
         # Captured phase-2 body is the self-closing empty X_LoginResponse
         # (312 bytes); a non-self-closing form changes the length.
+        self.assertEqual(len(data), 312, data)
+
+    def test_post_register_login_returns_cookie_and_ok(self):
+        # After X_RegisterDevice the radio sends an 88-char credential. Build
+        # 001's xlogin.c gives that request the same completion callback as
+        # phase 2 (0x100b4328): X_LoginResponse plus Set-Cookie. Without the
+        # cookie the radio falls back to X_RegisterDevice and loops.
+        resp, data = self.login(CRED_POST_REGISTER)
+        self.assertEqual(resp.status, 200)
+        self.assertIn(b"X_LoginResponse", data)
+        cookie = resp.getheader("Set-Cookie", "")
+        self.assertIn("sdata=", cookie)
+        self.assertIn("expires=", cookie)
+        self.assertIn("path=/", cookie)
         self.assertEqual(len(data), 312, data)
 
     def test_phase1_matches_captured_portal_exactly(self):
@@ -306,11 +324,13 @@ class ServerTest(unittest.TestCase):
             self.assertIn(b"</s:Envelope>", data, action)
 
     def test_login_accepted_requires_cookie(self):
-        # Firmware accepts X_Login only when the reply contains both an
-        # X_LoginResponse and a Set-Cookie header (0x100b574c/0x100b600c).
-        resp, data = self.login(CRED_PHASE_2)
-        self.assertIn(b"X_LoginResponse", data)
-        self.assertIn("sdata=", resp.getheader("Set-Cookie", ""))
+        # The session-completing X_Login replies (phase 2 and the 88-char
+        # post-registration login) must contain both an X_LoginResponse and a
+        # Set-Cookie header (0x100b574c/0x100b600c).
+        for cred in (CRED_PHASE_2, CRED_POST_REGISTER):
+            resp, data = self.login(cred)
+            self.assertIn(b"X_LoginResponse", data)
+            self.assertIn("sdata=", resp.getheader("Set-Cookie", ""))
 
     def test_playlist_endpoints(self):
         for path, ctype in (

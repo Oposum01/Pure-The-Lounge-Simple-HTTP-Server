@@ -26,9 +26,10 @@ details.
 
 ## What works
 
-- **Login / portal handshake** — the two-phase `X_Login` on power-on and the
-  hourly wake-up, so the radio comes back up on "The Lounge" instead of failing
-  against the dead portal.
+- **Login / portal handshake** — the `X_Login` sequence on power-on and the
+  hourly wake-up (including the extra login an unregistered radio sends after
+  `X_RegisterDevice`), so the radio comes back up on "The Lounge" instead of
+  failing against the dead portal.
 - **Internet radio playback** — the radio plays whatever stream you configure.
 - **Several stations, switchable on the radio** — with `--stations-dir` the
   "Lounge" becomes a menu you browse on the device; picking a station switches
@@ -52,17 +53,18 @@ firmware updates (see *What it changes about the radio's behaviour*, below).
 
 ## What it does
 
-When the radio powers on (and every hour after), it performs a two-step login
-handshake and then polls a handful of endpoints before fetching a playlist. The
-server answers those requests locally and gives the radio a playlist that points
-at whatever stream *you* configure. Everything is generated on the fly; the
-server never makes outbound connections.
+When the radio powers on (and every hour after), it performs a login handshake
+(and, if it is not yet registered, an `X_RegisterDevice` plus a further login)
+and then polls a handful of endpoints before fetching a playlist. The server
+answers those requests locally and gives the radio a playlist that points at
+whatever stream *you* configure. Everything is generated on the fly; the server
+never makes outbound connections.
 
 Specifically, it answers:
 
 | Endpoint | Purpose |
 |----------|---------|
-| `POST /radioportal/content.cds` | the two-phase `X_Login` handshake |
+| `POST /radioportal/content.cds` | the `X_Login` handshake (including the post-registration login) |
 | `GET /radioportal/content.cds?action=…` | the post-login polling API (`X_GetInfo`, `Browse`, `X_GetUserInfo`, …) |
 | `GET /radioportal/simple.cds?action=GetTime` | clock sync (plain-text `time=…`) |
 | `GET *.m3u` / `*.asx` | the playlist for your stream |

@@ -76,13 +76,18 @@ DEFAULT_RADIO_URL = ""
 DEFAULT_HOST = "0.0.0.0"
 DEFAULT_PORT = 80
 
-# The two-step X_Login handshake is distinguished purely by the length of the
-# base64 CredentialObject the radio sends:
+# The X_Login handshake is distinguished purely by the length of the base64
+# CredentialObject the radio sends:
 #   phase 1 -> 128 chars -> reply with the 64-char session key (SESSION_KEY)
 #   phase 2 -> 140 chars -> reply with an empty X_LoginResponse + Set-Cookie
-# (lengths measured from the original portal capture, see the pcap).
+#   post-registration -> 88 chars -> same completion callback as phase 2
+# The 88-char login is what an unregistered radio sends immediately after its
+# X_RegisterDevice ack; the firmware checks it for X_LoginResponse + Set-Cookie,
+# so answering without a cookie sends it back to registration (observed loop).
+# (Lengths measured from the capture and from a live build-001 radio.)
 CRED_LEN_PHASE_1 = 128
 CRED_LEN_PHASE_2 = 140
+CRED_LEN_POST_REGISTER = 88
 
 # The credential is Blowfish-CBC under this constant key, recovered by running
 # the firmware's own key-derivation routine (0x100a8f00) in an emulator — it is
@@ -823,7 +828,7 @@ class PureHandler(BaseHTTPRequestHandler):
         )
 
     def _handle_login(self, form: dict[str, list[str]]) -> None:
-        """Handle the two-step X_Login handshake.
+        """Handle the X_Login handshake.
 
         The radio POSTs ``action=X_Login&pure:CredentialObject=…&pure:MAC=…
         &pure:PV=…``. We do not verify the credential; the phase is inferred
@@ -831,8 +836,11 @@ class PureHandler(BaseHTTPRequestHandler):
 
         * phase 1 (128-char credential): reply with :data:`SESSION_KEY`;
         * phase 2 (140-char credential): reply with an empty ``X_LoginResponse``
-          and a ``Set-Cookie: sdata=…`` header — the firmware only treats the
-          login as success when that cookie is present, otherwise it retries.
+          and a ``Set-Cookie: sdata=…`` header;
+        * post-registration (88-char credential): same reply as phase 2. An
+          unregistered radio sends this immediately after its
+          ``X_RegisterDevice`` ack, and the same completion callback validates
+          both sizes. Without the cookie it loops back to registration.
 
         Args:
             form: the parsed POST body.
@@ -844,6 +852,10 @@ class PureHandler(BaseHTTPRequestHandler):
             log.info("login phase 1 (128-char credential) -> sending session key")
         elif len(credential) == CRED_LEN_PHASE_2:
             log.info("login phase 2 (140-char credential) -> establishing session")
+        elif len(credential) == CRED_LEN_POST_REGISTER:
+            log.info(
+                "post-registration login (88-char credential) -> establishing session"
+            )
         else:
             log.info("login with unexpected credential length %d", len(credential))
         # With the recovered key we can also show the (binary) plaintext.
@@ -857,9 +869,10 @@ class PureHandler(BaseHTTPRequestHandler):
             # Phase 1: hand back the fixed session key and NO cookie, exactly as
             # the captured portal did (its phase-1 reply had no Set-Cookie).
             self._xml(soap("Login", f"<pure:Response>{SESSION_KEY}</pure:Response>"))
-        elif len(credential) == CRED_LEN_PHASE_2:
-            # Session established: hand out a local, server-side session token.
-            # Format mirrors the capture: sdata=<value>; expires=…; path=/
+        elif len(credential) in (CRED_LEN_PHASE_2, CRED_LEN_POST_REGISTER):
+            # Session established (or a freshly registered radio completing its
+            # post-registration login): hand out a local, server-side session
+            # token. Format mirrors the capture: sdata=<value>; expires=…; path=/
             expires = formatdate(time.time() + 86400, usegmt=True)
             self._xml(
                 soap("Login"),
