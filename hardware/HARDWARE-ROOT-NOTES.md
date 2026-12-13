@@ -114,6 +114,27 @@ until `bStatus=0,bState=2`), then writes block‑sequentially with a GETSTATUS
 poll per block. After a flash the radio sits on "press any key to exit" — press
 a key to boot normally.
 
+### Reading the flash back (taking the backup)
+The same status‑clean dance is needed to *upload*, so `dfu-util -U` fails the
+same way `dfu-util -D` does. Use the included [`upl.py`](upl.py):
+
+```bash
+python3 -m venv venv && venv/bin/pip install pyusb
+venv/bin/python -I upl.py siesta_v51.bin          # full DFU window, ~445 s
+venv/bin/python -I upl.py probe.bin --size 0x10000  # quick 64 KiB probe first
+```
+
+It reads the DFU window (`0x665A0 .. 0x420000`: loader + kernel + SQFS + FREE),
+which is everything a flash can touch; NVS is below it and is not read.
+
+**Product ID varies by unit/session.** The notes above refer to `149a:0158`, but
+a radio seen in the field enumerated as **`149a:0141`**. `dfu-util` prints the
+actual ID when it claims the device — pass it to the scripts with
+`--pid 0x0141` (or `dnload.py`-style `idProduct`, which you may need to edit).
+If `dfu-util` reports `Device ID 149a:0141` followed by
+`DFU state(2) = dfuIDLE, status(14) = Something went wrong…`, that is exactly the
+case these scripts handle.
+
 > **Always keep a backup** of your own unmodified dump before flashing. Writing
 > the original back is self‑identical, so a partial write can't corrupt it.
 
