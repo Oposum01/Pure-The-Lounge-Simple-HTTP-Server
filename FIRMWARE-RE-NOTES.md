@@ -174,7 +174,15 @@ falls back to `X_RegisterDevice`). The reply must match the capture
 - **Empty response elements are self-closing**: `<u:X_LoginResponse
   xmlns:u="…" />` (312-byte phase-2 body), not `<u:X_LoginResponse …></u:…>`.
 - Phase 1's reply carries **no** `Set-Cookie`; phase 2's carries
-  `Set-Cookie: sdata=…; expires=…; path=/`.
+  `Set-Cookie: sdata=…; expires=…; path=/` — with the value **URL-encoded and
+  unpadded** (`+`→`%2B`, `/`→`%2F`, no trailing `=`, 192 chars = 144 bytes in
+  the capture) and the expires date in the old **Netscape dash format**
+  (`Mon, 01-May-2023 09:13:22 GMT`, no spaces). A raw base64 value with
+  `+`/`/`/`=` and an RFC 1123 space-dated expires is **not stored** by the
+  radio: a field log (2026-12-13, build 001) shows it looping
+  `X_RegisterDevice` → 76-char `X_Login` while sending `Cookie: sdata=`
+  empty on every request, whereas the captured radio echoed the portal's
+  cookie verbatim on the very next request.
 
 The session value (`pure:Response` / `sdata`) is not validated for format by
 the firmware; the framing is what it checks.

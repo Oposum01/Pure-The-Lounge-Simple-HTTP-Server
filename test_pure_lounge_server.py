@@ -6,7 +6,9 @@ Requires no third-party packages. Requests are replayed from the shapes
 captured in Siesta-Flow-after-coldboot-play-lounge.pcap.
 """
 
+import base64
 import os
+import re
 import sys
 import threading
 import unittest
@@ -94,6 +96,29 @@ class ServerTest(unittest.TestCase):
         # Captured phase-2 body is the self-closing empty X_LoginResponse
         # (312 bytes); a non-self-closing form changes the length.
         self.assertEqual(len(data), 312, data)
+
+    def test_cookie_matches_captured_portal_shape(self):
+        # The captured portal's Set-Cookie is
+        #   sdata=<base64, URL-encoded, no '=' padding>; expires=Mon, 01-May-2023 09:13:22 GMT; path=/
+        # A raw base64 value (with '+', '/' or '=') or a space-containing
+        # expires date is not stored by the radio: it then keeps sending
+        # "Cookie: sdata=" empty and the login loops (field log 2026-12-13).
+        resp, _ = self.login(CRED_PHASE_2)
+        cookie = resp.getheader("Set-Cookie", "")
+        m = re.fullmatch(
+            r"sdata=([^;]+); expires=([A-Z][a-z]{2}, \d{2}-[A-Z][a-z]{2}-\d{4}"
+            r" \d{2}:\d{2}:\d{2} GMT); path=/",
+            cookie,
+        )
+        self.assertIsNotNone(m, cookie)
+        value = m.group(1)
+        # URL-encoded base64: no raw '+', '/' or '=' may appear in the value.
+        self.assertNotIn("+", value)
+        self.assertNotIn("/", value)
+        self.assertNotIn("=", value)
+        decoded = unquote(value)
+        self.assertEqual(len(decoded), 192)  # 144 bytes of base64, unpadded
+        base64.b64decode(decoded + "=" * (-len(decoded) % 4))  # valid base64
 
     def test_post_register_login_returns_cookie_and_ok(self):
         # After X_RegisterDevice the radio sends an 88-char credential. The

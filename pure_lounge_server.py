@@ -29,11 +29,10 @@ import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
-from email.utils import formatdate
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from socketserver import ThreadingMixIn
 from typing import ClassVar
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 from xml.sax.saxutils import escape as xml_escape
 from zoneinfo import ZoneInfo
 
@@ -142,6 +141,25 @@ def decode_credential(credential: str) -> bytes | None:
 # pcap). The server does not verify the radio's credential proof — every login
 # is accepted locally — so this is simply echoed back exactly as the portal did.
 SESSION_KEY = "k+suO3y/h9YhWx9rYsfCNDKh3KXFceUkiSsuGzcf6nW9cfqWVCpPioqGqDOmntTS"
+
+# English day/month abbreviations for the Set-Cookie expires date (the capture
+# uses the Netscape format "Mon, 01-May-2023 09:13:22 GMT"); hardcoded so the
+# output is locale-independent.
+_WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+_MONTHS = (
+    "Jan",
+    "Feb",
+    "Mar",
+    "Apr",
+    "May",
+    "Jun",
+    "Jul",
+    "Aug",
+    "Sep",
+    "Oct",
+    "Nov",
+    "Dec",
+)
 
 
 def decode_device_object(obj: str) -> dict[str, str] | None:
@@ -812,16 +830,29 @@ class PureHandler(BaseHTTPRequestHandler):
 
     def _issue_session(self) -> str:
         """Create and remember a session token; return it for a ``Set-Cookie``."""
-        # The captured portal's sdata value is a long base64 blob (344 chars).
-        # Keep the same shape; the radio's cookie parser is happier with it.
-        token = base64.b64encode(os.urandom(256)).decode("ascii")
+        # The captured portal's sdata value is base64 of 144 random bytes
+        # (192 chars, no '=' padding), URL-encoded ('+'->%2B, '/'->%2F).
+        # Emit exactly that shape: a raw base64 value with '+', '/' and '='
+        # is not stored by the radio, which then re-sends "Cookie: sdata="
+        # empty forever and the login loops (see FIRMWARE-RE-NOTES.md).
+        token = base64.b64encode(os.urandom(144)).decode("ascii").rstrip("=")
+        token = quote(token, safe="")
         with self.lounge._lock:
             self.lounge._sessions[token] = time.time()
         return token
 
     def _session_cookie(self) -> str:
         """Return a ``Set-Cookie`` value in the captured portal's format."""
-        expires = formatdate(time.time() + 86400, usegmt=True)
+        # The capture uses the old Netscape cookie date with dashes and no
+        # spaces ("expires=Mon, 01-May-2023 09:13:22 GMT"); formatdate()
+        # would emit the RFC 1123 form with spaces, which the radio's cookie
+        # parser does not accept. English names are hardcoded so the output
+        # does not depend on the server's locale.
+        t = time.gmtime(time.time() + 86400)
+        expires = (
+            f"{_WEEKDAYS[t.tm_wday]}, {t.tm_mday:02d}-{_MONTHS[t.tm_mon - 1]}-"
+            f"{t.tm_year} {t.tm_hour:02d}:{t.tm_min:02d}:{t.tm_sec:02d} GMT"
+        )
         return f"sdata={self._issue_session()}; expires={expires}; path=/"
 
     def _log_firmware(self, device_object: str) -> None:
