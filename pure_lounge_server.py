@@ -288,7 +288,9 @@ def describe_request(method: str, path: str, qs: dict[str, list[str]]) -> str:
         help_txt = _ACTION_HELP.get(action, "portal request")
         return f"{action} ({help_txt})"
     if path == "/radioportal/content.cds" and method == "POST":
-        return "X_Login handshake"
+        # No action in the query string: it is in the body (X_Login puts it
+        # there). The handler logs the concrete action once the body is read.
+        return "login or posted action"
     if path.endswith(".m3u"):
         return "request playlist (m3u)"
     if path.endswith(".asx"):
@@ -575,9 +577,10 @@ class PureHandler(BaseHTTPRequestHandler):
         path = parsed.path
         qs = parse_qs(parsed.query, keep_blank_values=True)
 
-        # The X_Login handshake is the only POST the radio sends.
+        # POSTs to content.cds: mostly X_Login, but the radio also posts other
+        # actions (e.g. X_RegisterDevice) with action= in the query string.
         if method == "POST" and path == "/radioportal/content.cds":
-            self._handle_login()
+            self._handle_post(qs)
             return
 
         # The post-login polling API lives under content.cds.
@@ -592,8 +595,10 @@ class PureHandler(BaseHTTPRequestHandler):
 
         # Per-station playlist: /station/<i>.m3u -> that station's stream.
         # The Browse <res> points here when multiple stations are configured.
-        if method in ("GET", "HEAD") and path.startswith("/station/") and path.endswith(
-            ".m3u"
+        if (
+            method in ("GET", "HEAD")
+            and path.startswith("/station/")
+            and path.endswith(".m3u")
         ):
             try:
                 idx = int(path[len("/station/") : -len(".m3u")])
@@ -619,22 +624,17 @@ class PureHandler(BaseHTTPRequestHandler):
         log.warning("unexpected request %s %s (host=%s) -> 404", method, path, host)
         self._status(404)
 
-    # -- X_Login handshake -------------------------------------------------
+    # -- POST bodies (X_Login and friends) ---------------------------------
 
-    def _handle_login(self) -> None:
-        """Handle the two-step X_Login handshake.
+    def _handle_post(self, qs: dict[str, list[str]]) -> None:
+        """Handle a POST to ``content.cds``: X_Login, or any other posted action.
 
-        The radio POSTs ``action=X_Login&pure:CredentialObject=…&pure:MAC=…
-        &pure:PV=…``. We do not verify the credential; the phase is inferred
-        from its length and answered to match the original portal:
+        The radio puts ``action=`` either in the query string (as it does for
+        e.g. ``X_RegisterDevice``) or in the body (as it does for ``X_Login``),
+        so the action is taken from the query string first and the body second.
 
-        * phase 1 (128-char credential): reply with :data:`SESSION_KEY`;
-        * phase 2 (140-char credential): reply with an empty ``X_LoginResponse``
-          and a ``Set-Cookie: sdata=…`` header — the firmware only treats the
-          login as success when that cookie is present, otherwise it retries.
-
-        Non-login POSTs (e.g. a one-off X_RegisterDevice) are acknowledged with
-        a well-formed envelope so the radio never enters a retry loop.
+        Args:
+            qs: the parsed query string of the request URL.
         """
         body = self._read_body()
         if body is None:
@@ -647,16 +647,34 @@ class PureHandler(BaseHTTPRequestHandler):
             self._status(400)
             return
 
-        action = _first(form, "action")
-        if action != "X_Login":
-            # Any other POSTed action (e.g. X_RegisterDevice/X_RegisterUser on
-            # first boot, favourites): acknowledge with a valid SOAP envelope so
-            # the radio never falls into an error/retry loop. The firmware sends
-            # everything except login as GET in practice, but be lenient.
-            log.info("radio posted %s (acknowledged)", action or "unknown action")
-            self._xml(soap(action.removeprefix("X_")))
+        action = _first(qs, "action") or _first(form, "action")
+        if action == "X_Login":
+            self._handle_login(form)
             return
 
+        # Any other POSTed action (e.g. X_RegisterDevice/X_RegisterUser, the
+        # favourites edits, music-store calls): acknowledge with a well-formed
+        # envelope *whose root matches the action*. The firmware compares the
+        # response element name against the action it sent and re-posts if it
+        # does not match (this is what caused the X_RegisterDevice retry loop).
+        log.info("radio posted %s (acknowledged)", action or "unknown action")
+        self._xml(soap(action or "Unknown"))
+
+    def _handle_login(self, form: dict[str, list[str]]) -> None:
+        """Handle the two-step X_Login handshake.
+
+        The radio POSTs ``action=X_Login&pure:CredentialObject=…&pure:MAC=…
+        &pure:PV=…``. We do not verify the credential; the phase is inferred
+        from its length and answered to match the original portal:
+
+        * phase 1 (128-char credential): reply with :data:`SESSION_KEY`;
+        * phase 2 (140-char credential): reply with an empty ``X_LoginResponse``
+          and a ``Set-Cookie: sdata=…`` header — the firmware only treats the
+          login as success when that cookie is present, otherwise it retries.
+
+        Args:
+            form: the parsed POST body.
+        """
         credential = _first(form, "pure:CredentialObject")
         # The phase is identified by credential length alone; the other fields
         # the radio sends (MAC, PV) are not used. See FIRMWARE-RE-NOTES.md.
@@ -894,7 +912,9 @@ class PureHandler(BaseHTTPRequestHandler):
                 tail = object_id.rsplit("C", 1)[-1]
                 idx = int(tail) if tail.isdigit() and int(tail) < len(stations) else 0
                 parent = object_id.rsplit("|", 1)[0]
-                inner = item(idx, stations[idx], parent, oid=object_id) if stations else ""
+                inner = (
+                    item(idx, stations[idx], parent, oid=object_id) if stations else ""
+                )
                 x_parent, n = parent, 1
             else:  # a container (the favourites folder)
                 inner = folder(fav_parent)
@@ -1048,9 +1068,7 @@ def load_stations_dir(path: str) -> list[Station]:
         name = os.path.splitext(fn)[0]
         url = ""
         try:
-            with open(
-                os.path.join(path, fn), encoding="utf-8", errors="replace"
-            ) as fh:
+            with open(os.path.join(path, fn), encoding="utf-8", errors="replace") as fh:
                 for raw in fh:
                     line = raw.strip()
                     if not line:

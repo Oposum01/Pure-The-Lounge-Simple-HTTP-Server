@@ -93,6 +93,20 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(resp.status, 200)
         self.assertIn(b"</s:Envelope>", data)
 
+    def test_posted_action_in_query_gets_matching_root(self):
+        # The radio POSTs actions like X_RegisterDevice with action= in the
+        # *query string* (not the body). The reply root must still match the
+        # action, or the firmware rejects it and re-posts (the observed loop).
+        for action in ("X_RegisterDevice", "X_RegisterUser", "X_UnregisterDevice"):
+            resp, data = self.request(
+                "POST",
+                f"/radioportal/content.cds?action={action}",
+                body="",
+            )
+            self.assertEqual(resp.status, 200, action)
+            self.assertIn(f"<u:{action}Response".encode(), data, action)
+            self.assertNotIn(b"<u:X_Response", data, action)
+
     def test_oversized_body_rejected(self):
         conn = HTTPConnection("127.0.0.1", self.port, timeout=5)
         conn.putrequest("POST", "/radioportal/content.cds", skip_host=True)
@@ -370,7 +384,14 @@ class LoggingTests(unittest.TestCase):
             ),
         )
         self.assertIn(
-            "X_Login", pls.describe_request("POST", "/radioportal/content.cds", {})
+            "posted action",
+            pls.describe_request("POST", "/radioportal/content.cds", {}),
+        )
+        self.assertIn(
+            "X_RegisterDevice",
+            pls.describe_request(
+                "POST", "/radioportal/content.cds", {"action": ["X_RegisterDevice"]}
+            ),
         )
         self.assertIn("m3u", pls.describe_request("GET", "/r/27/84/8427.m3u", {}))
 
@@ -419,7 +440,9 @@ class MultiStationTests(unittest.TestCase):
         self.assertIn("favourites.radioHome", root)
         self.assertIn("<pure:X_ParentID>0</pure:X_ParentID>", root)
         # Browsing that container lists every station as a selectable item.
-        browse = handler._browse_results(handler, "Browse", {"ObjectID": ["FT2|ALLITEMS"]})
+        browse = handler._browse_results(
+            handler, "Browse", {"ObjectID": ["FT2|ALLITEMS"]}
+        )
         self.assertIn("<NumberReturned>2</NumberReturned>", browse)
         self.assertIn("/station/0.m3u", browse)
         self.assertIn("/station/1.m3u", browse)
