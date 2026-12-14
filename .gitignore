@@ -31,3 +31,8 @@ emu-harness/qemu-meta-src/
 emu-harness/conwy001.elf
 emu-harness/conwy001.dis
 emu-harness/.conwy001_metag.elf
+
+# Firmware blobs held out of the public repo (contain/are full-flash material);
+# kept locally in hardware/force-offer-patch/ and in ~/pure-siesta-backup/.
+hardware/force-offer-patch/conwy.app.elf
+hardware/force-offer-patch/telnetd_image_v9_force.bin
