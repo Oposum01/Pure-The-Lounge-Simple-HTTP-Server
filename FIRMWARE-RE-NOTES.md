@@ -344,3 +344,38 @@ entry (`InternalBuild`/`BuildNumber`/`Version`/`Url`); the image lands in
 cryptographic signature** — the loader boots modified images (see
 [`hardware/HARDWARE-ROOT-NOTES.md`](hardware/HARDWARE-ROOT-NOTES.md)) — so a
 replacement server's only safeguard is to never offer an upgrade at all.
+
+#### Why a replacement server can't (yet) make the radio offer an update
+
+The whole detection path was disassembled. Every individual step checks out — yet
+no on‑the‑wire form we tried makes the radio show "update available". The chain:
+
+- The **`X_GetInfo` handler (`0x100b7ccc`)** and the **`X_GetSoftwareUpgradeList`
+  handler (`0x100b8c28`)** both re‑parse the reply, find the `SoftwareUpgrades`
+  element, and pass its *text content* to the upgrade handler (text ptr `[node+0x1c]`,
+  len `[node+0x20]`, both set by the SAX text callback `0x1005d6e8`).
+- The **upgrade handler (`0x100b8cd4`)** NUL‑terminates the text, runs it through the
+  XML‑entity decoder **`0x1011bab4`** (`&lt;`→`<`, `&gt;`→`>`, `&amp;`, `&quot;`,
+  `&apos;`, decoded in place — this decoder *is* on the live path; the lookalike
+  `0x10119eb8` is never called), re‑parses the decoded text, and for each
+  `<SoftwareUpgrade>` sibling scans its six children (`InternalBuild`, `BuildNumber`,
+  `UserVersion`, `Level`, `Url`, `Description`; the getter `0x1005d0e4` re‑scans the
+  node text and exposes each value at `[child+0x20]`/`[child+0x24]`). Only when all
+  six are present does it run the version decision.
+- The **version decision (`0x100ba430`)**: `fn1 (0x100ba324)` requires version indices
+  0/1/6 equal, `fn2 (0x100ba380)` requires the advertised version lexically greater
+  over indices 2/3/4/5. On success it allocates a 480‑byte node and **appends it to
+  the current‑offer list at `0x101b0aa0`** (`[+0]` head, `[+4]` tail, `[+8]` count,
+  `[+0xc]` the live 8‑long version `2.53.1.65.0.0.5.1`). For `2.53.1.66` vs `.65`
+  both predicates pass.
+
+That append makes `0x101b0aa0` a reliable **oracle** for "did an offer fire". Read
+back live by ptrace, it stays `head=tail=count=0` for **every** wire form tried —
+`<SoftwareUpgrade>` as a CDATA section, as bare child markup, and XML‑escaped
+(`&lt;SoftwareUpgrade&gt;…`) — version field always intact, no crash. Since every
+static link is individually correct, the failure is **runtime‑only** and could not
+be pinned by disassembly alone (prime remaining suspects: the reply's SOAP
+`Envelope`/`Body` nesting upstream of the handler, or the child‑match on our exact
+byte layout). The server's `software_upgrades_*` helpers can emit all three forms,
+but it **defaults to advertising nothing** — which, given the above, is also the
+only state known to be safe.

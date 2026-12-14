@@ -97,6 +97,20 @@ This isn't theory: during development a broken rootfs hung at the splash and the
 radio recovered itself this way every single time. **Keep a backup, take your
 time, and don't be afraid to experiment.**
 
+**One caveat to the fallback, worth knowing before you modify `conwy` itself.**
+The auto‑DFU trigger is the *watchdog firing* (see *Hardware map → Watchdog*), which
+needs conwy to stop kicking it. A **clean** failure recovers: conwy crashing, or
+never starting (e.g. a broken rootfs, as above), stops the kick → reset → DFU. But a
+**soft hang** — conwy's watchdog thread still running while the UI is wedged — would
+keep the watchdog fed and **not** fall back to DFU. So when patching conwy, prefer
+changes that fail *early and hard* (conwy doesn't start at all) over ones that could
+leave it half‑alive. The one strong backstop: the **first‑stage loader `LDRS` sits
+*below* `0x665A0`, outside the DFU window** (see *Flash / partition layout*), so no
+DFU or OTA write can ever corrupt it — the earliest boot‑vs‑DFU decision is
+unflashable. (The main loader `LDLK`/`LDLZ` *is* inside the window; the on‑screen
+"Waiting for upgrade" strings live there, in a custom‑compressed multi‑stage image,
+not in `conwy`.)
+
 It is plain **DFU 1.01** (not ST DfuSe), block‑sequential, transfer size 528.
 
 **`dfu-util` is unreliable for *writing* here** — it often aborts at the initial
@@ -182,6 +196,15 @@ PSK (64 hex)**, not the plaintext passphrase.
 - **Serial:** two **16550A UARTs** exist in‑kernel — `ttyS00 @0x02020000`
   (irq 76) and `ttyS01 @0x02021000` (irq 77). No pin header is populated, but if
   you find the pads, `ttyS0` is a live console (handy for deeper debugging).
+- **Watchdog:** there is **no `/dev/watchdog` and no watchdog kernel module** —
+  conwy runs its own from userspace. A timer thread (`0x1012d86c`) waits on a timed
+  semaphore and, on each timeout, fires a callback that kicks the watchdog through
+  the SoC **control registers** (`/dev/ctreg`, `ioctl 0x80044300`, MMIO at
+  `0x02000004`/`0x02000008`) — an **on‑SoC watchdog**, not a GPIO‑toggled external
+  supervisor (the `c2_gpio` lines are general I/O for buttons/LEDs, read/written as
+  ASCII). It is hardware‑enforced: ptrace‑attaching to a *single* conwy thread does
+  **not** reset the radio, because the other threads keep kicking; stop all kicking
+  and it resets. That reset is what leads to DFU recovery after a hung boot.
 
 ## The boot log, and how it was captured
 Full early boot log: [`bootlog_v7.txt`](bootlog_v7.txt).
@@ -221,3 +244,15 @@ streams it over a TCP socket — bypassing the pty entirely. That is how the
 byte-exact flash dumps were made, and how to build custom on-device tools. It
 also documents the `e_machine` patch in both directions (`0x5f` to run on the
 radio, `0xae` to disassemble a device binary).
+
+**Live memory is read‑only to a debugger on this kernel.** You can *read* another
+process's memory (ptrace `ATTACH` + `wait4` reaps the stop, then read `/proc/PID/mem`),
+and that is how the offer oracle above was observed. But you **cannot write** it:
+ptrace `POKETEXT`/`POKEDATA` return 0 yet change nothing (verified against read‑only
+text, fresh bss, and resident RW data, value‑ and pointer‑form), and writing
+`/proc/PID/mem` returns `EINVAL` (the 2.4 vendor kernel's `mem` file has no write
+method). Note too that the raw ptrace `PEEK` syscall stores the word *through* the
+`data` pointer (pass a real buffer, not `0`), unlike the glibc wrapper. The practical
+upshot: **live code patching / software breakpoints are not possible** — to change
+conwy's behaviour you must patch the on‑flash image and DFU it, not poke the running
+process.
