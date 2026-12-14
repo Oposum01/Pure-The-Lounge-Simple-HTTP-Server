@@ -290,14 +290,17 @@ the build-001 dump, build 005 and build 008; the code is the same in all three):
   **`X_LoginResponse`** element (15 chars) is present **and** a `Set-Cookie`
   header is found (`0x100b3b5c`).
 - **Post-registration** (88- and 76-char credentials) — a live build-001 radio
-  sends these after its `X_RegisterDevice` ack. Answering either as an unknown
-  credential (empty response, no cookie) makes it re-register forever. A reply
-  with only `X_LoginResponse` + `Set-Cookie` also still looped, so the
-  `xregisterdevice.c` completion test (`NetworkId` or decryptable `Response`)
-  matters here too: include `X_LoginResponse`, `NetworkId`, `Response` and the
-  cookie in the same reply. The 88-char form is the fallback when the register
-  ack is only partially accepted; after the ack is accepted the radio sends the
-  76-char session form.
+  sends these after its `X_RegisterDevice` ack. Emulating build-001
+  (`emu-harness/validate` under `qemu-meta`, validators re-derived at
+  register `0x100b39bc` / session `0x100b4328` / phase-1 `0x100b4488`)
+  settles which reply each form needs: the **76-char session login is judged by
+  the session validator `0x100b4328`** (dispatcher `0x100aff00` picks the
+  default entry of the table at `0x10205858`), which accepts an
+  `X_LoginResponse` element **plus a `Set-Cookie` header** and **rejects a
+  cookie-less reply** (a `Response`-only body fails it). So the 76-char login
+  must get exactly the captured phase-2 shape: empty self-closing
+  `X_LoginResponse` (312-byte body) + `Set-Cookie`. The 88-char fallback gets
+  the combined reply (`X_LoginResponse` + `NetworkId` + `Response` + cookie).
 
 `xlogin.c` has three request builders in build 001 (`0x100b3f0c`, `0x100b406c`,
 `0x100b41cc`; descriptors in the table at `0x10205858`). Two of them pass

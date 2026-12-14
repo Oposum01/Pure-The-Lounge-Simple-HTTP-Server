@@ -137,19 +137,21 @@ class ServerTest(unittest.TestCase):
         self.assertIn("expires=", cookie)
         self.assertIn("path=/", cookie)
 
-    def test_session_login_after_registration_uses_phase1_shape(self):
+    def test_session_login_after_registration_uses_phase2_shape(self):
         # Once the register ack is accepted the radio sends a 76-char
-        # credential. Its completion predicate is phase 1: a non-empty
-        # <pure:Response> and NO cookie, exactly as captured (425 bytes).
+        # credential. Emulating build-001 (emu-harness) shows this login is
+        # judged by the session validator (0x100b4328), which accepts an
+        # X_LoginResponse element plus a Set-Cookie header and REJECTS a
+        # cookie-less reply. So the 76-char login gets exactly the captured
+        # phase-2 shape: empty self-closing X_LoginResponse (312 bytes) plus
+        # Set-Cookie.
         resp, data = self.login(CRED_SESSION)
         self.assertEqual(resp.status, 200)
         self.assertIn(b"X_LoginResponse", data)
-        self.assertIn(
-            f"<pure:Response>{pls.SESSION_KEY}</pure:Response>".encode(), data
-        )
         self.assertNotIn(b"<pure:NetworkId>", data)
-        self.assertIsNone(resp.getheader("Set-Cookie"))
-        self.assertEqual(len(data), 425, data)
+        self.assertNotIn(b"<pure:Response>", data)
+        self.assertIn("sdata=", resp.getheader("Set-Cookie", ""))
+        self.assertEqual(len(data), 312, data)
 
     def test_other_session_credential_gets_cookie(self):
         # The server must not need to know every credential length the
