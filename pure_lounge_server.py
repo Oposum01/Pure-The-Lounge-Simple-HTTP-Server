@@ -289,6 +289,48 @@ def _esc(text: str) -> str:
     return xml_escape(text)
 
 
+# The six children conwy's upgrade handler (0x100b8cd4) requires inside a
+# <SoftwareUpgrade>, in the firmware's order (xsoftwareupgrade.c). See
+# FIRMWARE-RE-NOTES.md ("Why a replacement server can't (yet) make the radio
+# offer an update") for the full decompiled detection path.
+_UPGRADE_FIELDS = (
+    ("InternalBuild", "internal_build"),
+    ("BuildNumber", "build_number"),
+    ("UserVersion", "user_version"),
+    ("Level", "level"),
+    ("Url", "url"),
+    ("Description", "description"),
+)
+
+
+def _software_upgrade_entry(entry: dict[str, str]) -> str:
+    """One ``<SoftwareUpgrade>`` with all six children, XML-escaped.
+
+    The handler runs the element's *text content* through an entity decoder
+    (``0x1011bab4``: ``&lt;``->``<`` …) before re-parsing it, so the nested
+    markup must be escaped — the same convention this server already uses for
+    ConfigData/NameList. Values default to empty for any missing key.
+    """
+    inner = "".join(
+        f"<{tag}>{entry.get(key, '')}</{tag}>" for tag, key in _UPGRADE_FIELDS
+    )
+    return _esc(f"<SoftwareUpgrade>{inner}</SoftwareUpgrade>")
+
+
+def software_upgrades(entry: dict[str, str] | None) -> str:
+    """``<pure:SoftwareUpgrades>`` body for X_GetInfo / X_GetSoftwareUpgradeList.
+
+    ``None`` -> the self-closing ``<pure:SoftwareUpgrades />`` that means "no
+    update" (the safe default). A dict -> a populated list advertising one
+    upgrade. NOTE: no on-the-wire form yet observed actually makes the radio
+    show the offer (the firmware's offer oracle at 0x101b0aa0 stays empty);
+    this exists to keep probing that, and is off unless explicitly enabled.
+    """
+    if not entry:
+        return "<pure:SoftwareUpgrades />"
+    return f"<pure:SoftwareUpgrades>{_software_upgrade_entry(entry)}</pure:SoftwareUpgrades>"
+
+
 def _lounge_time(tz_name: str | None = None) -> str:
     """Current time formatted as the portal's ``DD/MM/YYYY HH:MM:SS±HH:MM``.
 
@@ -416,6 +458,10 @@ class Lounge:
     # means all Browse requests resolve to our single local stream.
     object_id: str = "F388286"
     prefer_local_only: bool = True
+    # Optional firmware upgrade to advertise (None = advertise none, the safe
+    # default). A dict with the _UPGRADE_FIELDS keys; set via --advertise-upgrade.
+    # Known not to trigger the on-screen offer yet — kept for RE probing.
+    software_upgrade: dict[str, str] | None = None
     # Login sessions: random token (the `sdata` cookie) -> creation time.
     # Guarded by _lock because each request runs on its own thread.
     _sessions: dict[str, float] = field(default_factory=dict)  # token -> created
@@ -1010,7 +1056,8 @@ class PureHandler(BaseHTTPRequestHandler):
                     (
                         f"<pure:CurrentTime>{_esc(now)}</pure:CurrentTime>"
                         "<pure:UserInfo>&lt;RegRadioCount&gt;1&lt;/RegRadioCount&gt;"
-                        "</pure:UserInfo><pure:SoftwareUpgrades />"
+                        "</pure:UserInfo>"
+                        f"{software_upgrades(self.lounge.software_upgrade)}"
                         f"<pure:ConfigData>{config}</pure:ConfigData>"
                     ),
                 )
@@ -1057,7 +1104,8 @@ class PureHandler(BaseHTTPRequestHandler):
             # BuildNumber / Version / Url) is present, so we advertise none.
             # There is no separate update host in the firmware — it all goes
             # through this portal call and X_GetInfo's <SoftwareUpgrades/>.
-            self._xml(soap(action))
+            sw = self.lounge.software_upgrade
+            self._xml(soap(action, software_upgrades(sw) if sw else ""))
             return
 
         if action in ("X_Status", "X_GetAppletPrefs"):
@@ -1408,6 +1456,26 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Enable detailed debugging output (raw requests, "
         "headers, bodies, credential plaintext)",
     )
+    parser.add_argument(
+        "--advertise-upgrade",
+        action="store_true",
+        help="Advertise a firmware upgrade in X_GetInfo/X_GetSoftwareUpgradeList "
+        "(RE probing only; the radio is not known to act on it yet, and no real "
+        "image is served unless you point --upgrade-url at one). Off by default.",
+    )
+    parser.add_argument(
+        "--upgrade-build",
+        metavar="VER",
+        default="2.53.1.66.0.0.005",
+        help="Version to advertise when --advertise-upgrade is set "
+        "(default: %(default)s, one build above the shipped 2.53.1.65).",
+    )
+    parser.add_argument(
+        "--upgrade-url",
+        metavar="URL",
+        default="",
+        help="Url offered for the advertised upgrade (left empty = no real image).",
+    )
     return parser.parse_args(argv)
 
 
@@ -1444,8 +1512,27 @@ def main(argv: list[str] | None = None) -> int:
                 "no stations found in %s; falling back to --radio-url",
                 args.stations_dir,
             )
+    upgrade: dict[str, str] | None = None
+    if args.advertise_upgrade:
+        upgrade = {
+            "internal_build": args.upgrade_build,
+            "build_number": args.upgrade_build,
+            "user_version": args.upgrade_build,
+            "level": "1",
+            "url": args.upgrade_url,
+            "description": "Firmware update",
+        }
+        log.warning(
+            "ADVERTISING firmware upgrade %s (url=%s) -- RE probing; "
+            "the radio is not known to act on this yet",
+            args.upgrade_build,
+            args.upgrade_url or "(none)",
+        )
     lounge = Lounge(
-        radio_url=args.radio_url, stream_name=args.stream_name, stations=stations
+        radio_url=args.radio_url,
+        stream_name=args.stream_name,
+        stations=stations,
+        software_upgrade=upgrade,
     )
     if not stations and not args.radio_url.strip():
         log.info("no stations and no --radio-url set: Browse/playlists will be empty")

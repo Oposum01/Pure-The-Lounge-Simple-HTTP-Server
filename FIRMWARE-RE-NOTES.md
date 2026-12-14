@@ -376,6 +376,8 @@ back live by ptrace, it stays `head=tail=count=0` for **every** wire form tried 
 static link is individually correct, the failure is **runtime‑only** and could not
 be pinned by disassembly alone (prime remaining suspects: the reply's SOAP
 `Envelope`/`Body` nesting upstream of the handler, or the child‑match on our exact
-byte layout). The server's `software_upgrades_*` helpers can emit all three forms,
-but it **defaults to advertising nothing** — which, given the above, is also the
-only state known to be safe.
+byte layout). The server's `software_upgrades()` helper emits the XML-escaped form
+(the one the decode-then-reparse path expects, matching the escaping this server
+already uses for ConfigData/NameList); the CDATA and bare-markup variants were
+tried and ruled out. It **defaults to advertising nothing** (`--advertise-upgrade`
+opts in) — which, given the above, is also the only state known to be safe.
