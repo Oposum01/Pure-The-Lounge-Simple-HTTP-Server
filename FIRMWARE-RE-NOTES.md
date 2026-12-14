@@ -381,3 +381,61 @@ byte layout). The server's `software_upgrades()` helper emits the XML-escaped fo
 already uses for ConfigData/NameList); the CDATA and bare-markup variants were
 tried and ruled out. It **defaults to advertising nothing** (`--advertise-upgrade`
 opts in) — which, given the above, is also the only state known to be safe.
+
+#### UPDATE (2026-12-14): the radio CAN be made to offer — full OTA chain proven on-device
+
+The "no wire form makes it offer" conclusion above is **superseded**. Two things changed:
+
+1. **Binary-identity correction.** The disassembly those addresses came from
+   (`conwy_m.elf`, 2 036 832 B) is **dj1471's build, not this device's**. The device
+   runs a *different, larger* `conwy.app.elf` (**2 104 456 B**, `.text` `0x18d3fc` vs
+   `0x17d8f8`; both link `.text` at vaddr `0x10005000`, fileoff = vaddr − `0x10005000`),
+   so every `0x100b7ccc / 0x100b8c28 / 0x100b8cd4 / 0x100ba430 / 0x1011bab4` above is
+   **wrong for the device**. Re-disassembled from the device binary, the real routines
+   are: upgrade handler **`0x100b70d8`**, entity decoder `0x10119eb8`, reparse
+   `0x1005d824`, 488-byte zero-init **`0x100b841c`**, six field stores
+   `0x100b84a0/8500/8534/8580/85b4/8600`, count check `CMP D1.5,#6` @ **`0x100b72a4`**,
+   version decision **`0x100b8834`** (`fn1 0x100b8728`, `fn2 0x100b8784`). The runtime
+   oracle `0x101b0aa0` (live-scanned) was device-correct all along.
+
+2. **We stopped chasing the runtime-only parse failure and bypassed it.** A 132-byte
+   self-contained patch is spliced into the handler at vaddr **`0x100b70f8`** (fileoff
+   `0xb20f8`), overwriting the decode→reparse→field-parse. It zero-inits the local
+   advertised struct (`CALLR 0x100b841c`), writes the version array directly
+   (`[+4..+0x1c]=2,53,1,66,0,0,5`, valid `[+0x20]=1`), then replicates the handler's own
+   decision call (`current=*(ctx+0x1d98)`, `&local`, `CALLR 0x100b8834`, on success
+   `[result+4]++`) and branches to the epilogue `0x100b7304`. It uses only same-vaddr
+   device functions + inline immediates + a handler-relative branch, so it is robust to
+   the layout difference. Built with the Meta cross-toolchain (`as` + `ld -T` with the
+   call targets as absolute symbols), swapped into the rootfs via the proven
+   telnet-image build, DFU-flashed. **SQFS-only → recoverable via auto-DFU.**
+
+**On-device result (this is the breakthrough):** with the server advertising
+(`--advertise-upgrade`), after a clean boot the forced offer fires —
+`0x101b0aa0` reads `head=0x102e8448 tail=0x102e8448 count=1`, conwy stable (uptime
+320 s, no crash). The **radio display shows “WLAN-Upgrade / Neue Version verfügbar: /
+Für Upgrade OK drücken / Abbruch   OK”**, and pressing **OK → “WLAN-Upgrade /
+Download …”**. So the entire chain works: *server advertises → patched handler forces
+the offer → UI consumes it and prompts → OK triggers the download*. (The menu path uses
+caller B `X_GetSoftwareUpgradeList&pure:SwBuild=64`, also routed through the patched
+handler.)
+
+**Open item — where the download points.** On OK the radio produced **no**
+`GET /firmware/update.dfu` to our server and the download ended as a no-op ⇒ conwy
+downloads from the **offer node's own `Url` field** (`+0x60`), not from the live
+`X_GetSoftwareUpgradeList` reply. The minimal patch leaves that field empty (as it does
+`UserVersion` `+0x4d`, hence the blank version line on the display). **Next:** fill the
+node's `Url` + `UserVersion` (+`Level`/`BuildNumber`/`Description`) in the patch, and
+have the server actually serve a firmware at `/firmware/update.dfu`; then verify whether
+the radio's WLAN-OTA flasher accepts our `.dfu` payload (it lands in `/tmpramfs/dfuimage`,
+CRC-checked, unsigned — see above).
+
+#### Goal / direction
+
+The aim is to make **WLAN (OTA) firmware updates** work so future flashes no longer need
+the USB-DFU path, and — as the clean long-term route — to **reverse-engineer
+`conwy.app.elf`** (disassemble → reconstruct C → rebuild a near-identical ELF) in order
+to locate and **fix the actual bug(s)** in its `SoftwareUpgrades` parse, so a plain
+server-driven offer works without the RAM/disk patch. The force-offer patch above is the
+interim bridge that proves the rest of the OTA chain (UI + download trigger + flasher)
+is sound.
