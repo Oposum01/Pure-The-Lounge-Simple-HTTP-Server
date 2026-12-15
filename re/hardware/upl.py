@@ -52,7 +52,19 @@ def main() -> int:
     if dev is None:
         print(f"device {args.vid:04x}:{args.pid:04x} not found (is it in DFU mode?)")
         return 1
-    usb.util.claim_interface(dev, 0)
+    try:
+        usb.util.claim_interface(dev, 0)
+    except usb.core.USBError as exc:
+        if exc.errno == 13:  # EACCES
+            print(
+                "access denied opening the DFU device — run with sudo, or "
+                "install the udev rule so no root is needed:\n"
+                "  sudo cp 99-siesta-dfu.rules /etc/udev/rules.d/\n"
+                "  sudo udevadm control --reload-rules   # then replug the radio"
+            )
+        else:
+            print(f"USB error opening device: {exc}")
+        return 1
 
     def getstatus():
         s = bytes(dev.ctrl_transfer(IN, GETSTATUS, 0, 0, 6, timeout=5000))
