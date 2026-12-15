@@ -74,7 +74,9 @@ def main():
         "OVK": OVK,
         "NA+SEED32": NA + BLOB32,
         "SEED32 xor OVK*": bytes(
-            a ^ b for a, b in zip(BLOB32, (OVK * 3)[:32], strict=False)
+            # no strict=: Python 3.9 (the Pi) has no such kwarg; both are 32 bytes
+            a ^ b
+            for a, b in zip(BLOB32, (OVK * 3)[:32])
         ),
     }
 
