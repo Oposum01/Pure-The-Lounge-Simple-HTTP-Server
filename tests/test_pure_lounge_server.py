@@ -1,19 +1,21 @@
 #!/usr/bin/env python3
 """Tests for pure_lounge_server.py.
 
-Run:  python3 -m unittest -v test_pure_lounge_server.py
+Run:  python3 -m pytest tests/ (from the repo root)
 Requires no third-party packages. Requests are replayed from the shapes
-captured in Siesta-Flow-after-coldboot-play-lounge.pcap.
+captured in re/Siesta-Flow-after-coldboot-play-lounge.pcap.
 """
 
 import base64
+import hashlib
+import hmac
 import os
 import re
 import sys
 import threading
 import unittest
 from http.client import HTTPConnection
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import pure_lounge_server as pls
@@ -36,7 +38,42 @@ CRED_SESSION = "A" * 74 + "%3D%3D"
 # Any other real-sized session credential must also get the cookie; this
 # guards against a new firmware state producing a different length.
 CRED_OTHER_SESSION = "A" * 96
+# A real DeviceObject from the field radio (2026-12-14 pi2 log), URL-encoded as
+# the radio sends it. Decodes to
+# "Siesta Flow&0021E887D63D&080805171A311F270100280DFFFFA3FF&2.53.1.65.0.0.001&My Siesta Flow".
+DEVICE_OBJECT = (
+    "Qky0BUMBr4dFNl%2FBSr3VzIf82YPRgLVl6aFcfuquaQ1PS8RRTpD90LLH7P0SobTF60Ad2Ttlh"
+    "cPYN14hedvWb5cHraw96bmifOQw38YCq%2BdfowO8t1%2FwxgV%2BnXN4cbg0ivmmZScWuGQZyEIk7"
+    "50VziSitj3C%2B%2FOb%2FKKzPP7BCWTLp4O16W4QUA%3D%3D"
+)
 HOST = "radio.thelounge.com"
+
+
+def verify_response_blob(value: str, key: bytes) -> bytes:
+    """Check a pure:Response blob and return its decrypted plaintext.
+
+    Mirrors the firmware's check: base64-decode, verify the trailing
+    HMAC-SHA256(key, IV||ct), then Blowfish-CBC-decrypt with the same key.
+    """
+    raw = base64.b64decode(value + "=" * (-len(value) % 4))
+    body, sig = raw[:-32], raw[-32:]
+    assert hmac.new(key, body, hashlib.sha256).digest() == sig, "bad HMAC"
+    iv, ct = body[:8], body[8:]
+    return pls.lc.Blowfish(key).decrypt_cbc(ct, iv)
+
+
+def make_credential(
+    key: bytes, mac: bytes = b"001122334455", plain_len: int = 48
+) -> str:
+    """Build a CredentialObject as the radio does, URL-encoded for the body.
+
+    base64(IV(8) || Blowfish-CBC(key, IV, "1&<MAC>" + padding/nonce)); plain_len
+    48 -> 76-char credential, 56 -> 88-char, 80 -> 120-char.
+    """
+    pt = (b"1&" + mac).ljust(plain_len, b"\x00")
+    iv = bytes(range(8))
+    raw = iv + pls.lc.Blowfish(key).encrypt_cbc(pt, iv)
+    return quote(base64.b64encode(raw).decode())
 
 
 class ServerTest(unittest.TestCase):
@@ -49,6 +86,16 @@ class ServerTest(unittest.TestCase):
         cls.port = cls.httpd.server_address[1]
         cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
         cls.thread.start()
+
+    def setUp(self):
+        # Each test starts without a registered session key, without a
+        # register-key override, and with the register-key rotation reset.
+        with self.lounge._lock:
+            self.lounge._portal_key = None
+            self.lounge.extra_register_keys = ()
+            self.lounge._register_key_idx = 0
+            self.lounge._active_key_idx = 0
+            self.lounge._portal_key_locked = False
 
     @classmethod
     def tearDownClass(cls):
@@ -74,6 +121,14 @@ class ServerTest(unittest.TestCase):
             "/radioportal/content.cds",
             body=f"action=X_Login&pure:CredentialObject={cred}"
             "&pure:MAC=001122334455&pure:PV=221Nd",
+        )
+
+    def register(self, device_object=DEVICE_OBJECT):
+        return self.request(
+            "POST",
+            "/radioportal/content.cds",
+            body=f"action=X_RegisterDevice&pure:DeviceObject={device_object}"
+            "&pure:PV=2",
         )
 
     # --- handshake --------------------------------------------------------
@@ -120,38 +175,175 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(len(decoded), 192)  # 144 bytes of base64, unpadded
         base64.b64decode(decoded + "=" * (-len(decoded) % 4))  # valid base64
 
+    def test_register_hands_out_verifiable_session_key(self):
+        # The register success path decrypts the Response blob under the
+        # register key and copies decrypted-plaintext[0:0x20] onto
+        # session+0x1924 — the key later login replies' Response blobs must
+        # verify under (emulation-verified: val005u/v/x). A blob that does not
+        # verify leaves +0x1924 stale and the radio re-registers forever.
+        resp, data = self.register()
+        self.assertEqual(resp.status, 200)
+        self.assertIn(b"<pure:NetworkId>1</pure:NetworkId>", data)
+        m = re.search(rb"<pure:Response>([^<]+)</pure:Response>", data)
+        self.assertIsNotNone(m, data)
+        # Response must come BEFORE NetworkId: the register validator's element
+        # walk short-circuits on NetworkId, so only a leading Response triggers
+        # the decrypt that installs session+0x1924 (emulation val005y/z; live
+        # proof: the 76-char credential decrypts under 32 zero bytes when it
+        # does not). With NetworkId first the radio loops forever.
+        self.assertLess(data.index(b"<pure:Response>"), data.index(b"<pure:NetworkId>"))
+        # The register reply is keyed under REGISTER_KEY (LOUNGE_KEY).
+        plain = verify_response_blob(m.group(1).decode(), pls.REGISTER_KEY)
+        # The session key sits at plaintext[0:0x20] (-> session+0x1924).
+        with self.lounge._lock:
+            self.assertEqual(plain[:0x20], self.lounge._portal_key)
+        self.assertEqual(plain[0x20:0x21], b"&")
+        self.assertIn("sdata=", resp.getheader("Set-Cookie", ""))
+
+    def test_register_key_rotates_and_locks(self):
+        # The register blob rotates candidates per register request until one
+        # verifies on the radio: fresh-boot LOUNGE_KEY first, then the device
+        # MAC (a previously-registered radio's "mac_<MAC>" NVS record overrides
+        # session+0x1718 — observed live 2026-12-15: 00:57 worked under
+        # LOUNGE_KEY, 01:00 only under the MAC). Once any polling request
+        # arrives the radio is past the login, so the candidate locks.
+        _, data = self.register()
+        m = re.search(rb"<pure:Response>([^<]+)</pure:Response>", data)
+        verify_response_blob(m.group(1).decode(), pls.REGISTER_KEY)  # candidate #0
+        _, data = self.register()
+        m = re.search(rb"<pure:Response>([^<]+)</pure:Response>", data)
+        verify_response_blob(m.group(1).decode(), b"0021E887D63D")  # candidate #1: MAC
+        # A polling request locks the working candidate.
+        self.request("GET", "/radioportal/simple.cds?action=GetTime")
+        _, data = self.register()
+        m = re.search(rb"<pure:Response>([^<]+)</pure:Response>", data)
+        verify_response_blob(m.group(1).decode(), b"0021E887D63D")  # still locked
+        # --register-key overrides join the rotation after the MAC.
+        with self.lounge._lock:
+            self.lounge._portal_key_locked = False
+            self.lounge._register_key_idx = 2
+            self.lounge.extra_register_keys = (b"override-key",)
+        _, data = self.register()
+        m = re.search(rb"<pure:Response>([^<]+)</pure:Response>", data)
+        verify_response_blob(m.group(1).decode(), b"override-key")
+
+    def test_register_key_log_does_not_leak_mac(self):
+        # The device MAC is a register-key candidate but must never be logged
+        # (AGENTS.md); the debug line carries a label, not the raw key.
+        with self.assertLogs("pure-lounge", level="DEBUG") as cm:
+            self.register()
+            self.register()  # rotates to the MAC candidate
+        out = "\n".join(cm.output)
+        self.assertNotIn("0021E887D63D", out)
+        self.assertIn("device MAC", out)
+
+    def test_register_accepts_every_conwy_build(self):
+        # 001 (v5.1), 005 (v5.1a) and 008 (v5.1_US) differ only in the version
+        # string (whole-binary diff, re/FIRMWARE-RE-NOTES.md) and the server never
+        # branches on the build: the DeviceObject version is used for the
+        # "recognised radio" log line only, the register/log-in crypto keys are
+        # build-independent constants. So a radio of any build must register
+        # and get a verifiable Response blob identically.
+        with self.lounge._lock:
+            self.lounge._portal_key_locked = False
+            self.lounge._register_key_idx = 0
+        # Rotation order: LOUNGE_KEY, device MAC, "50501212" (see Lounge).
+        candidates = [pls.REGISTER_KEY, b"0021E887D63D", b"50501212"]
+        for version, key in zip(
+            ("2.53.1.65.0.0.001", "2.53.1.65.0.0.005", "2.53.1.65.0.0.008"), candidates
+        ):
+            plain = (
+                f"Siesta Flow&0021E887D63D&080805171A311F270100280DFFFFA3FF&{version}"
+                "&My Siesta Flow"
+            ).encode()
+            obj = quote(
+                base64.b64encode(
+                    pls.lc.Blowfish(pls.LOUNGE_KEY).encrypt_cbc(plain)
+                ).decode()
+            )
+            resp, data = self.register(obj)
+            self.assertEqual(resp.status, 200, version)
+            self.assertIn(b"X_RegisterDeviceResponse", data)
+            blob = re.search(rb"<pure:Response>([^<]+)</pure:Response>", data)
+            self.assertIsNotNone(blob)
+            # The blob verifies under the rotated candidate, whatever the build.
+            verify_response_blob(blob.group(1).decode(), key)
+            device = pls.decode_device_object(unquote(obj))
+            self.assertEqual(device["firmware"], version)
+
+    def test_register_user_accepts_any_code(self):
+        # "Register with the Lounge" (manual §2.2): a clean device posts
+        # X_RegisterUser with pure:RegisterKey=<code from connect.pure.com>.
+        # We cannot validate the code (no outbound calls), so any code is
+        # acknowledged -- the reply must carry a non-empty <pure:Response>, a
+        # NetworkId and a Set-Cookie or the firmware retries.
+        resp, data = self.request(
+            "POST",
+            "/radioportal/content.cds",
+            body="action=X_RegisterUser&pure:RegisterKey=QPZKE&pure:PV=2",
+        )
+        self.assertEqual(resp.status, 200)
+        self.assertIn(b"X_RegisterUserResponse", data)
+        self.assertIn(b"<pure:NetworkId>1</pure:NetworkId>", data)
+        m = re.search(rb"<pure:Response>([^<]+)</pure:Response>", data)
+        self.assertIsNotNone(m)
+        self.assertTrue(m.group(1))
+        self.assertIn("sdata=", resp.getheader("Set-Cookie", ""))
+
     def test_post_register_login_returns_cookie_and_ok(self):
         # After X_RegisterDevice the radio sends an 88-char credential. The
         # firmware has more than one completion path for this login: an empty
-        # X_LoginResponse + Set-Cookie, or a non-empty NetworkId/Response.
-        # Supply all of them, otherwise the radio falls back to registration.
-        resp, data = self.login(CRED_POST_REGISTER)
+        # X_LoginResponse + Set-Cookie, or a non-empty NetworkId/Response
+        # verifiable under the session key. Supply all of them, otherwise the
+        # radio falls back to registration.
+        self.register()
+        with self.lounge._lock:
+            key = self.lounge._portal_key
+        # 88-char credential encrypted under the installed session key.
+        resp, data = self.login(make_credential(key, plain_len=56))
         self.assertEqual(resp.status, 200)
         self.assertIn(b"X_LoginResponse", data)
         self.assertIn(b"<pure:NetworkId>1</pure:NetworkId>", data)
-        self.assertIn(
-            f"<pure:Response>{pls.SESSION_KEY}</pure:Response>".encode(), data
-        )
+        m = re.search(rb"<pure:Response>([^<]+)</pure:Response>", data)
+        self.assertIsNotNone(m, data)
+        verify_response_blob(m.group(1).decode(), key)  # raises if invalid
         cookie = resp.getheader("Set-Cookie", "")
         self.assertIn("sdata=", cookie)
         self.assertIn("expires=", cookie)
         self.assertIn("path=/", cookie)
 
-    def test_session_login_after_registration_uses_phase2_shape(self):
+    def test_session_login_after_registration_uses_crafted_reply(self):
         # Once the register ack is accepted the radio sends a 76-char
-        # credential. Emulating build-001 (emu-harness) shows this login is
-        # judged by the session validator (0x100b4328), which accepts an
-        # X_LoginResponse element plus a Set-Cookie header and REJECTS a
-        # cookie-less reply. So the 76-char login gets exactly the captured
-        # phase-2 shape: empty self-closing X_LoginResponse (312 bytes) plus
-        # Set-Cookie.
-        resp, data = self.login(CRED_SESSION)
+        # credential. Which validator judges it depends on uninitialised
+        # session state (session+0x1e9c), so the reply must satisfy both:
+        # the session validator (X_LoginResponse element + Set-Cookie header)
+        # and the phase-1 validator (Response blob verifiable under the
+        # session key handed out at register). The combined reply does.
+        self.register()
+        with self.lounge._lock:
+            key = self.lounge._portal_key
+        # 76-char credential encrypted under the installed session key.
+        resp, data = self.login(make_credential(key))
         self.assertEqual(resp.status, 200)
         self.assertIn(b"X_LoginResponse", data)
-        self.assertNotIn(b"<pure:NetworkId>", data)
-        self.assertNotIn(b"<pure:Response>", data)
+        self.assertIn(b"<pure:NetworkId>1</pure:NetworkId>", data)
+        m = re.search(rb"<pure:Response>([^<]+)</pure:Response>", data)
+        self.assertIsNotNone(m, data)
+        verify_response_blob(m.group(1).decode(), key)
+        # Same element-order rule as the register reply: Response first.
+        self.assertLess(data.index(b"<pure:Response>"), data.index(b"<pure:NetworkId>"))
         self.assertIn("sdata=", resp.getheader("Set-Cookie", ""))
-        self.assertEqual(len(data), 312, data)
+
+    def test_session_login_with_zero_session_key_uses_zero_blob(self):
+        # Live-proven fresh-boot state: the 76-char credential decrypts under
+        # 32 zero bytes, so session+0x1924 is zeros and the login Response blob
+        # must be keyed under zeros (validator 0x100b447c reads +0x1924).
+        self.register()
+        resp, data = self.login(make_credential(b"\x00" * 32))
+        self.assertEqual(resp.status, 200)
+        m = re.search(rb"<pure:Response>([^<]+)</pure:Response>", data)
+        self.assertIsNotNone(m, data)
+        verify_response_blob(m.group(1).decode(), b"\x00" * 32)
 
     def test_other_session_credential_gets_cookie(self):
         # The server must not need to know every credential length the
@@ -225,23 +417,44 @@ class ServerTest(unittest.TestCase):
     def test_posted_action_carries_response_element_and_cookie(self):
         # The firmware's x*.c handlers (e.g. xregisterdevice.c) walk the reply's
         # elements and only accept a <pure:Response> whose value is NON-EMPTY
-        # (it is then decrypted with the device key). An empty element, or a
+        # (it is then decrypted with the register key). An empty element, or a
         # missing Set-Cookie, makes the radio re-post forever.
         for method, path, body in (
             ("POST", "/radioportal/content.cds?action=X_RegisterDevice", ""),
             ("POST", "/radioportal/content.cds", "action=X_RegisterDevice"),
-            ("GET", "/radioportal/content.cds?action=X_RegisterDevice", None),
         ):
             resp, data = self.request(method, path, body=body)
             self.assertEqual(resp.status, 200, path)
             self.assertNotIn(b"<pure:Response></pure:Response>", data, path)
-            self.assertIn(
-                f"<pure:Response>{pls.SESSION_KEY}</pure:Response>".encode(), data, path
-            )
+            m = re.search(rb"<pure:Response>([^<]+)</pure:Response>", data)
+            self.assertIsNotNone(m, data)
+            # The register success path decrypts this blob under the current
+            # register-key candidate (REGISTER_KEY first; with an empty body
+            # there is no device MAC, so the second post rotates to
+            # "50501212") and stores plaintext[0:0x20] as the session key.
+            blob = m.group(1).decode()
+            for key in (pls.REGISTER_KEY, b"50501212"):
+                try:
+                    verify_response_blob(blob, key)
+                    break
+                except AssertionError:
+                    continue
+            else:
+                self.fail(f"blob verifies under no register-key candidate: {path}")
             # The register validator accepts a non-empty NetworkId as an
             # alternative to the (session-dependent) Response decrypt.
             self.assertIn(b"<pure:NetworkId>1</pure:NetworkId>", data, path)
             self.assertIn("sdata=", resp.getheader("Set-Cookie", ""), path)
+        # A GET with action=X_RegisterDevice (not a real radio behaviour) is
+        # still acked with the generic completion elements.
+        resp, data = self.request(
+            "GET", "/radioportal/content.cds?action=X_RegisterDevice", None
+        )
+        self.assertEqual(resp.status, 200)
+        self.assertIn(b"<pure:NetworkId>1</pure:NetworkId>", data)
+        self.assertIn(
+            f"<pure:Response>{pls.SESSION_KEY}</pure:Response>".encode(), data
+        )
 
     def test_oversized_body_rejected(self):
         conn = HTTPConnection("127.0.0.1", self.port, timeout=5)
@@ -314,6 +527,92 @@ class ServerTest(unittest.TestCase):
         self.assertIn(b"/station/0.m3u", data)
         self.assertIn(b"Test FM", data)
 
+    def test_browse_item_always_has_res(self):
+        # The pcap proves the portal ALWAYS includes <res> in an item. An item
+        # without it (e.g. when no --radio-url is configured) makes the radio
+        # fail to resolve the stream and reboot after closing the connection
+        # (seen live 2026-12-15 with the alarms|...|C<n> alarm item). So even
+        # with an empty station URL the res must point at our /station m3u.
+        with self.lounge._lock:
+            saved = self.lounge.radio_url
+            self.lounge.radio_url = ""
+        try:
+            _, data = self.request(
+                "GET",
+                "/radioportal/content.cds?action=Browse&ObjectID=alarms%7CGI40633"
+                "%7CC354398&BrowseFlag=BrowseMetadata",
+            )
+        finally:
+            with self.lounge._lock:
+                self.lounge.radio_url = saved
+        # Alarm items point at /alarm/0.m3u, which itself falls back to the main
+        # station when no alarm stream is configured.
+        self.assertIn(b"/alarm/0.m3u", data)
+        self.assertIn(b"res protocolInfo=", data)
+
+    def test_alarm_item_uses_alarm_url(self):
+        # The radio's alarm item (alarms|…|C<n>, stored in NVS) must point at
+        # the --alarm-url stream (/alarm/0.m3u), not the main station list.
+        with self.lounge._lock:
+            saved_url, saved_name = self.lounge.alarm_url, self.lounge.alarm_name
+            self.lounge.alarm_url = "http://alarm.example:8000/wakeup.mp3"
+            self.lounge.alarm_name = "Wakeup call"
+        try:
+            _, data = self.request(
+                "GET",
+                "/radioportal/content.cds?action=Browse&ObjectID=alarms%7CGI40633"
+                "%7CC354398&BrowseFlag=BrowseMetadata",
+            )
+            self.assertIn(b"/alarm/0.m3u", data)
+            self.assertIn(b"Wakeup call", data)
+            self.assertNotIn(b"/station/0.m3u</res>", data)
+            # The alarm playlist endpoint serves the alarm stream.
+            resp, pl = self.request("GET", "/alarm/0.m3u", host="p.flowlive.com")
+            self.assertEqual(resp.status, 200)
+            self.assertIn(b"http://alarm.example:8000/wakeup.mp3", pl)
+        finally:
+            with self.lounge._lock:
+                self.lounge.alarm_url, self.lounge.alarm_name = saved_url, saved_name
+
+    def test_alarm_dir_lists_alarm_streams(self):
+        # With --alarms-dir, browsing the "alarms" container lists the alarm
+        # streams as /alarm/<i>.m3u, each serving its own stream.
+        with self.lounge._lock:
+            saved = self.lounge.alarm_stations
+            self.lounge.alarm_stations = [
+                pls.Station("Morning", "http://a.example/m.mp3"),
+                pls.Station("Noon", "http://b.example/n.mp3"),
+            ]
+        try:
+            handler = type("H", (pls.PureHandler,), {"lounge": self.lounge})
+            browse = handler._browse_results(
+                handler, "Browse", {"ObjectID": ["alarms"]}
+            )
+            self.assertIn("<NumberReturned>2</NumberReturned>", browse)
+            self.assertIn("/alarm/0.m3u", browse)
+            self.assertIn("/alarm/1.m3u", browse)
+            self.assertIn("Noon", browse)
+            resp, pl = self.request("GET", "/alarm/1.m3u", host="p.flowlive.com")
+            self.assertEqual(resp.status, 200)
+            self.assertIn(b"http://b.example/n.mp3", pl)
+            self.assertNotIn(b"http://a.example", pl)
+        finally:
+            with self.lounge._lock:
+                self.lounge.alarm_stations = saved
+
+    def test_alarm_falls_back_to_main_stations(self):
+        # With no alarm options configured, an alarm item points at /alarm/0.m3u,
+        # and that endpoint serves the first main station (historical behaviour).
+        _, data = self.request(
+            "GET",
+            "/radioportal/content.cds?action=Browse&ObjectID=alarms%7CGI40633"
+            "%7CC354398&BrowseFlag=BrowseMetadata",
+        )
+        self.assertIn(b"/alarm/0.m3u", data)
+        resp, pl = self.request("GET", "/alarm/0.m3u", host="p.flowlive.com")
+        self.assertEqual(resp.status, 200)
+        self.assertIn(b"192.168.0.10:8000/live.mp3", pl)
+
     def test_simple_gettime(self):
         resp, data = self.request(
             "GET", "/radioportal/simple.cds?action=GetTime&Timezone=Europe%2FBerlin"
@@ -323,6 +622,9 @@ class ServerTest(unittest.TestCase):
         self.assertTrue(data.startswith(b"time="), data)
         self.assertIn(b"+", data)
         self.assertIn("text/html", resp.getheader("Content-Type", ""))
+        # The capture shows the time-sync endpoints are no-cache + Pragma.
+        self.assertEqual(resp.getheader("Cache-Control"), "no-cache")
+        self.assertEqual(resp.getheader("Pragma"), "no-cache")
 
     def test_gettime_honours_requested_timezone(self):
         # RAF (UTC+0/1) vs Berlin (+1/+2) must differ by roughly an hour.
@@ -412,7 +714,9 @@ class ServerTest(unittest.TestCase):
 
     def test_playlist_and_browse_when_no_stream(self):
         # With no --radio-url the server still answers: an empty (header-only,
-        # valid) m3u, an ASX without <REF>, and a Browse item without <res>.
+        # valid) m3u, an ASX without <REF>, and a Browse item whose <res> still
+        # points at our own /station m3u (an item without <res> makes the radio
+        # fail to resolve the stream and reboot — seen live 2026-12-15).
         lounge = pls.Lounge(radio_url="")
         self.assertTrue(lounge.playlist().startswith(b"#EXTM3U\n"))
         self.assertNotIn(b"http", lounge.playlist())
@@ -420,9 +724,9 @@ class ServerTest(unittest.TestCase):
         self.assertNotIn(b"<REF", lounge.asx())
         handler = type("H", (pls.PureHandler,), {"lounge": lounge})
         browse = handler._browse_results(handler, "Browse")
-        # DIDL is escaped into <Result>, so an empty station yields an item
-        # without a <res> (escaped form) but still a title.
-        self.assertNotIn("&lt;res", browse)
+        # DIDL is escaped into <Result>; the item keeps its <res> and title.
+        self.assertIn("&lt;res", browse)
+        self.assertIn("/station/0.m3u", browse)
         self.assertIn("dc:title", browse)
 
     def test_retired_advert_endpoint_is_blank(self):
@@ -557,6 +861,58 @@ class LoggingTests(unittest.TestCase):
         self.assertIsNone(pls.decode_device_object(""))
         self.assertIsNone(pls.decode_device_object("not base64!!"))
 
+    def test_decode_device_object_printable_preamble(self):
+        # The 8-byte binary preamble can end in a printable byte; that byte
+        # must not merge into the model (seen live: "nSiesta Flow").
+        plain = (
+            b"Siesta Flow&0021E887D63D&080805171A311F270100280DFFFFA3FF"
+            b"&2.53.1.65.0.0.005&My Siesta Flow"
+        )
+        blob = base64.b64encode(
+            pls.lc.Blowfish(pls.LOUNGE_KEY).encrypt_cbc(b"\x00" * 7 + b"n" + plain)
+        ).decode()
+        device = pls.decode_device_object(blob)
+        self.assertEqual(device["model"], "Siesta Flow")
+        self.assertEqual(device["firmware"], "2.53.1.65.0.0.005")
+
+
+class ResponseBlobTests(unittest.TestCase):
+    """The crafted pure:Response blobs must match the firmware's format:
+    base64( IV(8) || Blowfish-CBC(key, IV, plaintext) || HMAC-SHA256(key, …) ).
+    """
+
+    def test_response_blob_round_trip(self):
+        key = b"01234567"
+        blob = pls._response_blob(key, b"hello world, this is the plaintext")
+        plain = verify_response_blob(blob, key)
+        self.assertEqual(
+            plain[: len(b"hello world, this is the plaintext")],
+            b"hello world, this is the plaintext",
+        )
+
+    def test_response_blob_rejects_wrong_key(self):
+        blob = pls._response_blob(b"rightkey", b"secret")
+        with self.assertRaises(AssertionError):
+            verify_response_blob(blob, b"wrongkey")
+
+    def test_register_response_layout(self):
+        # The session key must not contain '&' (the firmware splits the
+        # plaintext there), so use a URL-safe base64 key like the server does.
+        # It must sit at plaintext[0:0x20]: the register-success path copies
+        # plaintext[0:0x20] onto session+0x1924, the key the login reply's
+        # Response blob must verify under.
+        key = base64.urlsafe_b64encode(os.urandom(24)).rstrip(b"=")[:32]
+        self.assertNotIn(b"&", key)
+        blob = pls._register_response(key)
+        plain = verify_response_blob(blob, pls.REGISTER_KEY)
+        self.assertEqual(plain[:0x20], key)
+        self.assertEqual(plain[0x20:0x21], b"&")
+
+    def test_login_response_verifiable_under_session_key(self):
+        key = os.urandom(32)
+        blob = pls._login_response(key)
+        verify_response_blob(blob, key)
+
 
 class MultiStationTests(unittest.TestCase):
     """--stations-dir turns several .m3u/.pls files into selectable stations."""
@@ -595,13 +951,21 @@ class MultiStationTests(unittest.TestCase):
             ]
         )
         handler = type("H", (pls.PureHandler,), {"lounge": lounge})
-        # Root browse returns one favourites container; the radio carries the
-        # required <pure:X_ParentID> and shows it in the Lounge menu.
+        # The root (ObjectID=0, the Lounge home screen the radio fetches when
+        # the source is selected) lists the station items directly — the
+        # "favourites shown by default" behaviour — keeping the
+        # FT2|ALLITEMS|C<i> ids the radio may already have cached, with
+        # parentID=0 and the required <pure:X_ParentID>.
         root = handler._browse_results(handler, "Browse", {"ObjectID": ["0"]})
-        self.assertIn("<NumberReturned>1</NumberReturned>", root)
-        self.assertIn("favourites.radioHome", root)
+        self.assertIn("<NumberReturned>2</NumberReturned>", root)
+        self.assertIn('id="FT2|ALLITEMS|C0"', root)
+        self.assertIn('parentID="0"', root)
+        self.assertIn("/station/0.m3u", root)
+        self.assertIn("/station/1.m3u", root)
+        self.assertIn("Station B", root)
         self.assertIn("<pure:X_ParentID>0</pure:X_ParentID>", root)
-        # Browsing that container lists every station as a selectable item.
+        # Browsing a container lists every station as a selectable item with
+        # parentID == the browsed id.
         browse = handler._browse_results(
             handler, "Browse", {"ObjectID": ["FT2|ALLITEMS"]}
         )
@@ -609,9 +973,41 @@ class MultiStationTests(unittest.TestCase):
         self.assertIn("/station/0.m3u", browse)
         self.assertIn("/station/1.m3u", browse)
         self.assertIn("Station B", browse)
+        self.assertIn("<pure:X_ParentID>FT2|ALLITEMS</pure:X_ParentID>", browse)
         # Each /station/<i>.m3u serves that station's own stream.
         self.assertIn(b"http://b.example/radio.mp3", lounge.playlist(1))
         self.assertNotIn(b"http://a.example", lounge.playlist(1))
+
+    def test_browse_metadata_container_echoes_browsed_id(self):
+        # pcap: BrowseMetadata on ObjectID=F388286 replies with
+        # <container id="F388286" parentID="FT2"> and X_ParentID=FT2 -- the
+        # radio matches the reply by id, so the browsed ObjectID must be
+        # echoed back, not replaced with our own folder id. Seen live
+        # 2026-12-15: browsing the radio's own alarms|GI40633 container while
+        # we replied id="FT2|ALLITEMS" made the Lounge source menu render
+        # empty until the user scrolled (which triggers BrowseDirectChildren).
+        lounge = pls.Lounge(
+            stations=[pls.Station("Station A", "http://a.example/s.mp3")]
+        )
+        handler = type("H", (pls.PureHandler,), {"lounge": lounge})
+        meta = handler._browse_results(
+            handler,
+            "Browse",
+            {"ObjectID": ["alarms|GI40633"], "BrowseFlag": ["BrowseMetadata"]},
+        )
+        self.assertIn('id="alarms|GI40633"', meta)
+        self.assertIn('parentID="alarms"', meta)
+        self.assertIn("<pure:X_ParentID>alarms</pure:X_ParentID>", meta)
+        self.assertIn("favourites.radioHome", meta)
+        self.assertNotIn('id="FT2|ALLITEMS"', meta)
+        # A container id without a "|" falls back to parent "0".
+        meta2 = handler._browse_results(
+            handler,
+            "Browse",
+            {"ObjectID": ["lounge"], "BrowseFlag": ["BrowseMetadata"]},
+        )
+        self.assertIn('id="lounge"', meta2)
+        self.assertIn('parentID="0"', meta2)
 
 
 if __name__ == "__main__":

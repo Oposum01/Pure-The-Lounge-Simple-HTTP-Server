@@ -19,6 +19,8 @@ import argparse
 import base64
 import binascii
 import contextlib
+import hashlib
+import hmac
 import logging
 import os
 import re
@@ -131,7 +133,7 @@ def decode_credential(credential: str) -> bytes | None:
     try:
         return lc.Blowfish(LOUNGE_KEY).decrypt_cbc(raw)
     except OSError:
-        # conwy.app.elf (source of the Blowfish tables) not present: the
+        # re/conwy.app.elf (source of the Blowfish tables) not present: the
         # credential decode is debug-only, so just skip it. Login still works.
         return None
 
@@ -140,6 +142,113 @@ def decode_credential(credential: str) -> bytes | None:
 # pcap). The server does not verify the radio's credential proof — every login
 # is accepted locally — so this is simply echoed back exactly as the portal did.
 SESSION_KEY = "k+suO3y/h9YhWx9rYsfCNDKh3KXFceUkiSsuGzcf6nW9cfqWVCpPioqGqDOmntTS"
+
+# Key the firmware uses to verify the <pure:Response> blob in the
+# X_RegisterDevice reply: session+0x1718 after the boot KDF (0x100a75f8 ->
+# 0x100a7304), which is LOUNGE_KEY (32 bytes, keylen 32 at +0x173c) on a fresh
+# boot (emulation val005g/h). BUT once a radio has registered once it writes a
+# "mac_<MAC>" record to NVS_AREA_PORTAL and the session loader overwrites
+# session+0x1718 with the MAC string (observed live 2026-12-15: the 00:57 run
+# verified under LOUNGE_KEY, the 01:00 run only under the MAC) — so the register
+# handler rotates candidates (LOUNGE_KEY, device MAC, --register-key overrides,
+# "50501212") until one verifies. "50501212" itself is the key the firmware keeps
+# at session+0x1740 (the credential/DeviceObject side).
+REGISTER_KEY = LOUNGE_KEY
+
+# A <pure:Response> blob on the wire is base64 of:
+#     IV(8) || Blowfish-CBC(key, IV, plaintext) || HMAC-SHA256(key, IV||ct)
+# (verified against build-005 firmware under emulation: the 0x1011f274
+# "transform" is HMAC-SHA256 and the cipher is the same Blowfish as the
+# credential). Register replies are keyed with REGISTER_KEY and carry
+# plaintext = session_key || '&' || filler; login replies carry a blob keyed
+# under the radio's *current* session+0x1924 (detected from the incoming
+# credential, default 32 zero bytes). See re/FIRMWARE-RE-NOTES.md.
+_RESPONSE_IV = b"\x11\x22\x33\x44\x55\x66\x77\x88"
+
+
+def _response_blob(key: bytes, plaintext: bytes) -> str:
+    """Build a ``pure:Response`` value the firmware's validator will accept.
+
+    Args:
+        key: the 8-byte register key or the 32-byte session key.
+        plaintext: the data to encrypt (padded to a Blowfish block multiple).
+
+    Returns:
+        base64 of ``IV || ciphertext || HMAC-SHA256(key, IV||ciphertext)``.
+    """
+    pad = plaintext + b"\x00" * (-len(plaintext) % 8)
+    body = _RESPONSE_IV + lc.Blowfish(key).encrypt_cbc(pad, _RESPONSE_IV)
+    return base64.b64encode(body + hmac.new(key, body, hashlib.sha256).digest()).decode(
+        "ascii"
+    )
+
+
+def _device_object_plaintext(device_object: str) -> bytes | None:
+    """Decrypt a ``pure:DeviceObject`` value to its plaintext (or ``None``)."""
+    cleaned = re.sub(r"[^A-Za-z0-9+/=]", "", device_object)
+    try:
+        raw = base64.b64decode(cleaned + "=" * (-len(cleaned) % 4), validate=False)
+        return lc.Blowfish(LOUNGE_KEY).decrypt_cbc(raw)
+    except (OSError, ValueError, binascii.Error):
+        return None
+
+
+def _register_response(session_key: bytes, key: bytes = REGISTER_KEY) -> str:
+    """Craft the ``X_RegisterDevice`` reply's ``pure:Response`` blob.
+
+    plaintext = session_key || '&' || filler. Emulation-verified (val005u/v/x):
+    the register-success path copies decrypted-plaintext[0:0x20] onto
+    session+0x1924, so the session key goes at offset 0. ``key`` is the
+    register key (REGISTER_KEY = LOUNGE_KEY unless overridden).
+    """
+    return _response_blob(key, session_key + b"&" + b"A" * 0x60)
+
+
+def _login_response(session_key: bytes) -> str:
+    """Craft a login-reply ``pure:Response`` blob verifiable under the session key."""
+    return _response_blob(session_key, b"login-ok-0123456789abcdef")
+
+
+# A fresh boot leaves session+0x1924 as 32 zero bytes (proven live: the
+# 76-char CredentialObject decrypts under a zero key to "1&<MAC>\0\0"+nonce).
+_ZERO_SESSION_KEY = b"\x00" * 32
+
+
+def _credential_session_key(credential: str, installed: bytes | None) -> bytes:
+    """Return the key the radio's ``session+0x1924`` currently holds.
+
+    The CredentialObject is ``base64(IV(8) || Blowfish-CBC(session+0x1924,
+    IV, "1&<MAC>" + nonce))`` with no MAC. Decrypting it under the
+    register-installed key vs 32 zero bytes and matching the ``1&<12 hex>``
+    prefix identifies which one the radio has live (fresh boot: zeros — the
+    login reply's Response blob must verify under exactly this key, see the
+    phase-1 validator 0x100b447c in re/FIRMWARE-RE-NOTES.md).
+
+    Args:
+        credential: the raw ``pure:CredentialObject`` string.
+        installed: the session key handed out in our latest register reply.
+
+    Returns:
+        The detected 32-byte session key, defaulting to 32 zero bytes.
+    """
+    try:
+        raw = base64.b64decode(credential + "=" * (-len(credential) % 4), validate=True)
+    except binascii.Error:
+        return _ZERO_SESSION_KEY
+    if len(raw) < 16 or len(raw) % 8:
+        return _ZERO_SESSION_KEY
+    cred_iv, cred_ct = raw[:8], raw[8:]
+    for key in (installed, _ZERO_SESSION_KEY):
+        if not key:
+            continue
+        try:
+            cred_pt = lc.Blowfish(key).decrypt_cbc(cred_ct, cred_iv)
+        except OSError:
+            return _ZERO_SESSION_KEY  # no ELF tables: cannot detect
+        if re.fullmatch(rb"1&[0-9A-Fa-f]{12}", cred_pt[:14]):
+            return key
+    return _ZERO_SESSION_KEY
+
 
 # English day/month abbreviations for the Set-Cookie expires date (the capture
 # uses the Netscape format "Mon, 01-May-2023 09:13:22 GMT"); hardcoded so the
@@ -161,6 +270,21 @@ _MONTHS = (
 )
 
 
+def _device_mac(device_object: str) -> bytes | None:
+    """Extract the 12-hex-digit MAC from a ``pure:DeviceObject`` (or ``None``).
+
+    On a previously-registered radio the NVS portal record ("mac_<MAC>") can
+    override session+0x1718 with the MAC string, so the MAC is a register-key
+    candidate alongside LOUNGE_KEY. The MAC is used only as a key candidate —
+    never logged (see AGENTS.md).
+    """
+    plain = _device_object_plaintext(device_object)
+    if plain is None:
+        return None
+    m = re.search(rb"&([0-9A-Fa-f]{12})&", plain)
+    return m.group(1).upper() if m else None
+
+
 def decode_device_object(obj: str) -> dict[str, str] | None:
     """Decode the ``pure:DeviceObject`` a radio posts with ``X_RegisterDevice``.
 
@@ -174,7 +298,7 @@ def decode_device_object(obj: str) -> dict[str, str] | None:
 
     Returns:
         ``{"model": …, "firmware": …, "name": …}``, or ``None`` if the blob
-        cannot be decoded (e.g. ``conwy.app.elf`` is absent, so the Blowfish
+        cannot be decoded (e.g. ``re/conwy.app.elf`` is absent, so the Blowfish
         tables are unavailable).
     """
     if not obj:
@@ -189,9 +313,11 @@ def decode_device_object(obj: str) -> dict[str, str] | None:
         plain = lc.Blowfish(LOUNGE_KEY).decrypt_cbc(raw)
     except OSError:
         return None
-    # The identity is a printable run "model&MAC&build&version&name", surrounded
-    # by an 8-byte binary preamble and trailing padding; take the longest run.
-    runs = re.findall(rb"[\x20-\x7e]{8,}", plain)
+    # The identity is "model&MAC&build&version&name" preceded by an 8-byte
+    # binary preamble and followed by padding. Skipping the preamble matters:
+    # if its last byte is printable it would merge into the model ("nSiesta
+    # Flow", seen live 2026-12-15). Take the longest printable run after it.
+    runs = re.findall(rb"[\x20-\x7e]{8,}", plain[8:])
     if not runs:
         return None
     fields = max(runs, key=len).decode("ascii").split("&")
@@ -287,48 +413,6 @@ def soap(action: str, inner: str = "") -> bytes:
 def _esc(text: str) -> str:
     """XML-escape a value (escapes ``&``, ``<``, ``>``) via the stdlib."""
     return xml_escape(text)
-
-
-# The six children conwy's upgrade handler (0x100b8cd4) requires inside a
-# <SoftwareUpgrade>, in the firmware's order (xsoftwareupgrade.c). See
-# re/FIRMWARE-RE-NOTES.md ("Why a replacement server can't (yet) make the radio
-# offer an update") for the full decompiled detection path.
-_UPGRADE_FIELDS = (
-    ("InternalBuild", "internal_build"),
-    ("BuildNumber", "build_number"),
-    ("UserVersion", "user_version"),
-    ("Level", "level"),
-    ("Url", "url"),
-    ("Description", "description"),
-)
-
-
-def _software_upgrade_entry(entry: dict[str, str]) -> str:
-    """One ``<SoftwareUpgrade>`` with all six children, XML-escaped.
-
-    The handler runs the element's *text content* through an entity decoder
-    (``0x1011bab4``: ``&lt;``->``<`` …) before re-parsing it, so the nested
-    markup must be escaped — the same convention this server already uses for
-    ConfigData/NameList. Values default to empty for any missing key.
-    """
-    inner = "".join(
-        f"<{tag}>{entry.get(key, '')}</{tag}>" for tag, key in _UPGRADE_FIELDS
-    )
-    return _esc(f"<SoftwareUpgrade>{inner}</SoftwareUpgrade>")
-
-
-def software_upgrades(entry: dict[str, str] | None) -> str:
-    """``<pure:SoftwareUpgrades>`` body for X_GetInfo / X_GetSoftwareUpgradeList.
-
-    ``None`` -> the self-closing ``<pure:SoftwareUpgrades />`` that means "no
-    update" (the safe default). A dict -> a populated list advertising one
-    upgrade. NOTE: no on-the-wire form yet observed actually makes the radio
-    show the offer (the firmware's offer oracle at 0x101b0aa0 stays empty);
-    this exists to keep probing that, and is off unless explicitly enabled.
-    """
-    if not entry:
-        return "<pure:SoftwareUpgrades />"
-    return f"<pure:SoftwareUpgrades>{_software_upgrade_entry(entry)}</pure:SoftwareUpgrades>"
 
 
 def _lounge_time(tz_name: str | None = None) -> str:
@@ -452,22 +536,48 @@ class Lounge:
     # are what Browse returns and what the per-station playlists serve;
     # otherwise a single station is derived from radio_url/stream_name above.
     stations: list[Station] = field(default_factory=list)
+    # Separate stream(s) for the radio's alarm source (the ``alarms|…`` items
+    # it keeps in NVS, e.g. ``alarms|GI40633|C354398``). From --alarm-url /
+    # --alarms-dir; when neither is set the alarm falls back to the main
+    # stations (the historical behaviour: alarm played station 0).
+    alarm_url: str = ""
+    alarm_stations: list[Station] = field(default_factory=list)
+    alarm_name: str = "Alarm"
     station_id: str = "local-1"
     # The original portal addressed stations as ObjectID=<container>|<station>;
     # the radio's Browse calls include such ids. Keeping a stable container id
     # means all Browse requests resolve to our single local stream.
     object_id: str = "F388286"
     prefer_local_only: bool = True
-    # Optional firmware upgrade to advertise (None = advertise none, the safe
-    # default). A dict with the _UPGRADE_FIELDS keys; set via --advertise-upgrade.
-    # Known not to trigger the on-screen offer yet — kept for RE probing.
-    software_upgrade: dict[str, str] | None = None
     # Login sessions: random token (the `sdata` cookie) -> creation time.
     # Guarded by _lock because each request runs on its own thread.
     _sessions: dict[str, float] = field(default_factory=dict)  # token -> created
+    # Extra candidate keys for the register Response blob, from repeatable
+    # --register-key options (used to probe a specific radio's NVS-loaded
+    # key). The register reply rotates LOUNGE_KEY, the device MAC, these and
+    # "50501212" until one verifies.
+    extra_register_keys: tuple[bytes, ...] = ()
     # Firmware versions already reported by the radio, so the "recognised radio"
     # log line is emitted once per build rather than on every register retry.
     _device_versions: set[str] = field(default_factory=set)
+    # Session key K handed out in the latest X_RegisterDevice reply (plaintext
+    # [0:0x20] of the crafted Response); the radio may store it at
+    # session+0x1924. Used as a candidate when detecting the live login key.
+    # Guarded by _lock.
+    _portal_key: bytes | None = None
+    # Rotation state for the register Response blob's key candidates: the
+    # fresh-boot KDF gives LOUNGE_KEY, but once a radio has registered once it
+    # writes a "mac_<MAC>" portal record to its NVS and the session loader
+    # overwrites session+0x1718 with the MAC string (observed live: the
+    # 2026-12-15 00:57 run worked under LOUNGE_KEY, the 01:00 run only under the
+    # MAC). Rotate one candidate per register request until one verifies; a
+    # register blob that fails to decrypt is ignored, +0x1924 keeps stale
+    # residue and the login loops. Once any polling request arrives the radio
+    # is past the login, so the candidate in use verified — lock it.
+    # Guarded by _lock.
+    _register_key_idx: int = 0
+    _active_key_idx: int = 0
+    _portal_key_locked: bool = False
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
     def station_list(self) -> list[Station]:
@@ -476,6 +586,29 @@ class Lounge:
         if self.stations:
             return self.stations
         return [Station(self.stream_name, self.radio_url)]
+
+    def alarm_station_list(self) -> list[Station]:
+        """Return the alarm stream(s): --alarms-dir entries, else the single
+        --alarm-url, else fall back to the main stations (alarm plays station
+        0, as before alarm options existed)."""
+        if self.alarm_stations:
+            return self.alarm_stations
+        if self.alarm_url.strip():
+            return [Station(self.alarm_name, self.alarm_url)]
+        return self.station_list()
+
+    def alarm_playlist(self, index: int = 0) -> bytes:
+        """Build the m3u playlist for alarm stream ``index`` (like
+        :meth:`playlist` but over the alarm stations)."""
+        stations = self.alarm_station_list()
+        url = stations[index].url if 0 <= index < len(stations) else ""
+        header = (
+            "#EXTM3U\n"
+            "#EXT-IMG-INF:IS-PLAYLIST=TRUE,StreamFormat=SHOUTCAST/SHOUTCAST,"
+            "AudioFormat=MP3,Bitrate=128\n"
+        )
+        entry = f"{url}\n" if url else ""
+        return (header + entry).encode("utf-8")
 
     def playlist(self, index: int = 0) -> bytes:
         """Build the m3u playlist for station ``index`` (default the first).
@@ -627,6 +760,7 @@ class PureHandler(BaseHTTPRequestHandler):
         body: bytes,
         ctype: str = "text/plain; charset=utf-8",
         extra: dict[str, str] | None = None,
+        no_cache: bool = False,
     ) -> None:
         """Write a complete HTTP response.
 
@@ -645,6 +779,9 @@ class PureHandler(BaseHTTPRequestHandler):
             ctype: Content-Type header value.
             extra: any additional headers (e.g. ``Set-Cookie``), sent after the
                 fixed portal headers and before ``X-Powered-By``.
+            no_cache: send ``Cache-Control: no-cache`` + ``Pragma: no-cache``
+                instead of ``private`` — the capture shows the portal did that
+                on the time-sync endpoints (simple.cds GetTime, X_GetInfo).
         """
         try:
             self.send_response(status)
@@ -652,7 +789,11 @@ class PureHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Connection", "keep-alive")
-            self.send_header("Cache-Control", "private")
+            if no_cache:
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Pragma", "no-cache")
+            else:
+                self.send_header("Cache-Control", "private")
             self.send_header("Accept-Ranges", "bytes")
             self.send_header("Ext", "")
             for key, value in (extra or {}).items():
@@ -691,9 +832,14 @@ class PureHandler(BaseHTTPRequestHandler):
         """Send a status-only response (no body)."""
         self._send(status, b"")
 
-    def _xml(self, body: bytes, extra: dict[str, str] | None = None) -> None:
+    def _xml(
+        self,
+        body: bytes,
+        extra: dict[str, str] | None = None,
+        no_cache: bool = False,
+    ) -> None:
         """Send a 200 response carrying a SOAP/XML body."""
-        self._send(200, body, "text/xml; charset=UTF-8", extra)
+        self._send(200, body, "text/xml; charset=UTF-8", extra, no_cache=no_cache)
 
     # -- routing -----------------------------------------------------------
 
@@ -777,6 +923,15 @@ class PureHandler(BaseHTTPRequestHandler):
             self._handle_post(qs)
             return
 
+        # Any polling request means the radio got past the login, so the
+        # register-key candidate in use verified — stop rotating it.
+        if method in ("GET", "HEAD") and path in (
+            "/radioportal/content.cds",
+            "/radioportal/simple.cds",
+        ):
+            with self.lounge._lock:
+                self.lounge._portal_key_locked = True
+
         # The post-login polling API lives under content.cds.
         if method in ("GET", "HEAD") and path == "/radioportal/content.cds":
             self._handle_content(qs)
@@ -799,6 +954,23 @@ class PureHandler(BaseHTTPRequestHandler):
             except ValueError:
                 idx = 0
             self._send(200, self.lounge.playlist(idx), "audio/x-mpegurl")
+            return
+        # Per-alarm playlist: /alarm/<i>.m3u -> that alarm stream (--alarms-dir).
+        # Alarm items' <res> points here.
+        if (
+            method in ("GET", "HEAD")
+            and path.startswith("/alarm/")
+            and path.endswith(".m3u")
+        ):
+            try:
+                idx = int(path[len("/alarm/") : -len(".m3u")])
+            except ValueError:
+                idx = 0
+            self._send(200, self.lounge.alarm_playlist(idx), "audio/x-mpegurl")
+            return
+        # Single-alarm playlist: /alarm.m3u -> the --alarm-url stream.
+        if method in ("GET", "HEAD") and path == "/alarm.m3u":
+            self._send(200, self.lounge.alarm_playlist(), "audio/x-mpegurl")
             return
         # Pure playlist endpoints on p.flowlive.com (incl. the radio's saved boot
         # source like /r/..): serve the first station's stream.
@@ -849,14 +1021,82 @@ class PureHandler(BaseHTTPRequestHandler):
 
         response_inner = f"<pure:Response>{SESSION_KEY}</pure:Response>"
         if action == "X_RegisterDevice":
-            self._log_firmware(_first(form, "pure:DeviceObject"))
-            # The register validator (0x100b3a98) accepts a non-empty
-            # NetworkId as an alternative to a decryptable Response. The
-            # Response path depends on a login session that may not exist yet
-            # (an unregistered radio), so a NetworkId lets registration
-            # complete on its own.
+            device_object = _first(form, "pure:DeviceObject")
+            self._log_firmware(device_object)
+            # The register validator accepts a non-empty NetworkId, but the
+            # register *success* path also decrypts the Response blob under
+            # the register key and copies decrypted-plaintext[0:0x20] onto
+            # session+0x1924 — the key later login replies' Response blobs
+            # must verify under (emulation-verified). A stale +0x1924 makes
+            # the login fail and the radio re-register forever, so hand out a
+            # crafted blob carrying a fresh session key at offset 0, plus
+            # the NetworkId fallback. The blob's key rotates through the
+            # candidates below until one verifies on the radio: the fresh-
+            # boot KDF key (LOUNGE_KEY), then the device MAC (a previously-
+            # registered radio's "mac_<MAC>" NVS record overrides
+            # session+0x1718 — observed live 2026-12-15), then any
+            # --register-key overrides, then "50501212".
+            mac = _device_mac(device_object)
+            candidates = tuple(
+                dict.fromkeys(
+                    [
+                        k
+                        for k in (
+                            REGISTER_KEY,
+                            mac,
+                            *self.lounge.extra_register_keys,
+                            b"50501212",
+                        )
+                        if k
+                    ]
+                )
+            )
+            with self.lounge._lock:
+                if self.lounge._portal_key_locked:
+                    idx = self.lounge._active_key_idx % len(candidates)
+                else:
+                    idx = self.lounge._register_key_idx % len(candidates)
+                    self.lounge._register_key_idx = (idx + 1) % len(candidates)
+                self.lounge._active_key_idx = idx
+                register_key = candidates[idx]
+            register_key_label = (
+                "LOUNGE_KEY"
+                if register_key == REGISTER_KEY
+                else (
+                    "device MAC"
+                    if register_key == mac
+                    else (
+                        '"50501212"'
+                        if register_key == b"50501212"
+                        else "--register-key override"
+                    )
+                )
+            )
+            with self.lounge._lock:
+                # The session key must not contain '&' (0x26): the firmware
+                # splits the decrypted plaintext at '&', so a key byte of '&'
+                # would corrupt the part1/part2 split. URL-safe base64 avoids it.
+                self.lounge._portal_key = base64.urlsafe_b64encode(
+                    os.urandom(24)
+                ).rstrip(b"=")[:32]
+                portal_key = self.lounge._portal_key
+            log.debug(
+                "register Response: key candidate #%d (%s), installs session " "key %s",
+                idx,
+                register_key_label,
+                portal_key.hex(),
+            )
+            # <pure:Response> MUST come before <pure:NetworkId>: the
+            # register validator's element walk short-circuits on NetworkId,
+            # and only the Response element triggers the decrypt that installs
+            # session+0x1924 (emulation-verified, val005y/z). With NetworkId
+            # first, +0x1924 stays 32 zero bytes and the 76-char login is then
+            # judged under that zero key -> the radio re-registers forever.
             response_inner = (
-                f"<pure:NetworkId>{NETWORK_ID}</pure:NetworkId>" + response_inner
+                f"<pure:Response>"
+                f"{_register_response(portal_key, register_key)}"
+                f"</pure:Response>"
+                f"<pure:NetworkId>{NETWORK_ID}</pure:NetworkId>"
             )
 
         # Any other POSTed action (e.g. X_RegisterDevice/X_RegisterUser, the
@@ -868,6 +1108,20 @@ class PureHandler(BaseHTTPRequestHandler):
         # element has a NON-EMPTY value (the Response is decrypted under the
         # device key). An empty element fails and the radio re-posts forever.
         log.info("radio posted %s (acknowledged)", action or "unknown action")
+        if action != "X_RegisterDevice":
+            # A non-register posted action means the radio is past the login,
+            # so the register-key candidate in use verified — stop rotating.
+            with self.lounge._lock:
+                self.lounge._portal_key_locked = True
+        if action in ("X_RegisterUser", "X_UnregisterDevice"):
+            # "Register with the Lounge" (manual §2.2): a clean device posts
+            # X_RegisterUser with pure:RegisterKey=<code>. The code cannot be
+            # validated locally (no outbound calls), so any code is accepted;
+            # registration replies also accept a NetworkId. Response stays
+            # first (see the X_RegisterDevice note above).
+            response_inner = (
+                f"{response_inner}<pure:NetworkId>{NETWORK_ID}</pure:NetworkId>"
+            )
         self._xml(
             soap(action or "Unknown", response_inner),
             {"Set-Cookie": self._session_cookie()},
@@ -900,7 +1154,7 @@ class PureHandler(BaseHTTPRequestHandler):
         )
         return f"sdata={self._issue_session()}; expires={expires}; path=/"
 
-    def _log_firmware(self, device_object: str) -> None:
+    def _log_firmware(self, device_object: str) -> str | None:
         """Log the radio's model and firmware version, once per version seen.
 
         The radio sends its identity (model, MAC, build, firmware, name) in
@@ -911,17 +1165,23 @@ class PureHandler(BaseHTTPRequestHandler):
 
         Args:
             device_object: the ``pure:DeviceObject`` value from the POST body.
+
+        Returns:
+            The decoded firmware version string (e.g. ``"2.53.1.65.0.0.005"``),
+            or ``None`` if the object could not be decoded.
         """
         device = decode_device_object(device_object)
         if device is None:
-            return
+            return None
         with self.lounge._lock:
-            if device["firmware"] in self.lounge._device_versions:
-                return
-            self.lounge._device_versions.add(device["firmware"])
-        log.info(
-            "recognised radio: %s, firmware %s", device["model"], device["firmware"]
-        )
+            if device["firmware"] not in self.lounge._device_versions:
+                self.lounge._device_versions.add(device["firmware"])
+                log.info(
+                    "recognised radio: %s, firmware %s",
+                    device["model"],
+                    device["firmware"],
+                )
+        return device["firmware"]
 
     def _handle_login(self, form: dict[str, list[str]]) -> None:
         """Handle the X_Login handshake.
@@ -977,10 +1237,54 @@ class PureHandler(BaseHTTPRequestHandler):
             log.debug("credential plaintext (%d bytes): %s", len(plain), plain.hex())
         else:
             log.debug("credential could not be decoded (len=%d)", len(credential))
-
-        if len(credential) == CRED_LEN_PHASE_1:
-            # Phase 1: hand back the fixed session key and NO cookie, exactly as
-            # the captured portal did (its phase-1 reply had no Set-Cookie).
+        # If this radio registered against us, we hold the session key K its
+        # register reply installed (session+0x1924). The firmware judges a
+        # login reply either by the session validator (needs an
+        # X_LoginResponse element + Set-Cookie header) or by the phase-1
+        # validator (needs a Response element whose blob verifies under the
+        # radio's CURRENT session+0x1924) — depending on uninitialised session
+        # state, so answer with the combined reply carrying a Response blob
+        # keyed under that current key: it passes both. On build-001 the
+        # credential itself reveals the current key (live: 32 zero bytes on a
+        # fresh boot); on build-005+ the validator reads the register-installed
+        # K directly, so we key under that instead (see below).
+        with self.lounge._lock:
+            portal_key = self.lounge._portal_key
+        if portal_key is not None and len(credential) >= CRED_LEN_MIN_SESSION:
+            # Key the blob under the radio's live session+0x1924, detected
+            # from the incoming credential (2026-12-15 14:46 live proof:
+            # every 76-char credential decrypts under 32 zero bytes to
+            # "1&<MAC>\0\0"+nonce — the register-installed K does NOT land at
+            # the field the login builder/validator reads, so the
+            # installed key must not be used blindly; detection finds zeros).
+            login_key = _credential_session_key(credential, portal_key)
+            log.debug(
+                "login Response blob keyed under %s",
+                (
+                    "installed session key"
+                    if login_key == portal_key
+                    else (
+                        "32 zero bytes"
+                        if login_key == _ZERO_SESSION_KEY
+                        else login_key.hex()
+                    )
+                ),
+            )
+            # Response first (same element-walk short-circuit as in the
+            # register reply); X_LoginResponse root + Set-Cookie cover the
+            # session validator.
+            self._xml(
+                soap(
+                    "Login",
+                    f"<pure:Response>{_login_response(login_key)}</pure:Response>"
+                    f"<pure:NetworkId>{NETWORK_ID}</pure:NetworkId>",
+                ),
+                {"Set-Cookie": self._session_cookie()},
+            )
+        elif len(credential) == CRED_LEN_PHASE_1:
+            # Phase 1 (no register seen, so no session key to verify under):
+            # hand back the fixed session key and NO cookie, exactly as the
+            # captured portal did (its phase-1 reply had no Set-Cookie).
             self._xml(soap("Login", f"<pure:Response>{SESSION_KEY}</pure:Response>"))
         elif len(credential) in (CRED_LEN_PHASE_2, CRED_LEN_SESSION):
             # Session established: hand out a local, server-side session token.
@@ -1056,11 +1360,11 @@ class PureHandler(BaseHTTPRequestHandler):
                     (
                         f"<pure:CurrentTime>{_esc(now)}</pure:CurrentTime>"
                         "<pure:UserInfo>&lt;RegRadioCount&gt;1&lt;/RegRadioCount&gt;"
-                        "</pure:UserInfo>"
-                        f"{software_upgrades(self.lounge.software_upgrade)}"
+                        "</pure:UserInfo><pure:SoftwareUpgrades />"
                         f"<pure:ConfigData>{config}</pure:ConfigData>"
                     ),
-                )
+                ),
+                no_cache=True,  # the capture shows X_GetInfo is no-cache too
             )
             return
 
@@ -1104,8 +1408,7 @@ class PureHandler(BaseHTTPRequestHandler):
             # BuildNumber / Version / Url) is present, so we advertise none.
             # There is no separate update host in the firmware — it all goes
             # through this portal call and X_GetInfo's <SoftwareUpgrades/>.
-            sw = self.lounge.software_upgrade
-            self._xml(soap(action, software_upgrades(sw) if sw else ""))
+            self._xml(soap(action))
             return
 
         if action in ("X_Status", "X_GetAppletPrefs"):
@@ -1134,10 +1437,15 @@ class PureHandler(BaseHTTPRequestHandler):
             # purchases, applet management): acknowledge, store nothing locally.
             # The reply needs a NON-EMPTY <pure:Response> (see _handle_post)
             # plus a Set-Cookie, or the firmware treats it as incomplete and
-            # retries; registration also accepts a NetworkId.
+            # retries; registration also accepts a NetworkId. X_RegisterUser is
+            # the "Register with the Lounge" code entry (manual §2.2) — a clean
+            # device sends it with pure:RegisterKey=<code>; any code is accepted
+            # (we cannot validate against connect.pure.com, and must not).
             inner = f"<pure:Response>{SESSION_KEY}</pure:Response>"
-            if action == "X_RegisterDevice":
-                inner = f"<pure:NetworkId>{NETWORK_ID}</pure:NetworkId>" + inner
+            if action in ("X_RegisterDevice", "X_RegisterUser", "X_UnregisterDevice"):
+                # Response first: the register validator's element walk
+                # short-circuits on NetworkId (see _handle_post).
+                inner = f"{inner}<pure:NetworkId>{NETWORK_ID}</pure:NetworkId>"
             log.debug("ignoring retired action %s (acknowledged)", action)
             self._xml(
                 soap(action, inner),
@@ -1157,12 +1465,19 @@ class PureHandler(BaseHTTPRequestHandler):
         pcap), because the radio shows "connection could not be established --
         check your service status" if anything is off:
 
-        * The "Lounge" is the device's *favourites* folder. The id prefix the
-          radio stored for its saved station is ``FT2|ALLITEMS|C<n>``, so the
-          folder is ``FT2|ALLITEMS`` (parent ``FT2``) and the stations are its
-          ``FT2|ALLITEMS|C<i>`` children. Browsing the root (``ObjectID=0``)
-          returns that one *container*; browsing the container returns the
-          station *items*; the user then cycles the items with the up/down keys.
+        * The Lounge home screen is the root's children (``ObjectID=0``,
+          BrowseDirectChildren — the radio issues this when the source is
+          selected, seen live 2026-12-15). We list the station *items* there
+          directly (the "favourites shown by default" behaviour), so something
+          is on screen the moment the source is picked. Items keep their
+          ``FT2|ALLITEMS|C<i>`` ids so the id the radio has already cached as
+          its current item still resolves.
+          A BrowseMetadata on a container echoes the *browsed* ObjectID back
+          as the container's ``id`` with its own parentID (pcap:
+          ``ObjectID=F388286`` -> ``<container id="F388286" parentID="FT2"``)
+          -- the radio matches the reply by id, so hardcoding our own id
+          here makes the source menu render empty (seen live 2026-12-15 with
+          the radio's own ``alarms|GI40633`` container).
         * Every reply carries ``<pure:X_ParentID>`` (the parentID of the
           returned objects) right after ``</Result>`` -- the real portal always
           sent it and the radio rejects a Browse that lacks it.
@@ -1173,20 +1488,25 @@ class PureHandler(BaseHTTPRequestHandler):
         """
         qs = qs or {}
         stations = self.lounge.station_list()
-        fav, fav_parent, fav_title = "FT2|ALLITEMS", "FT2", "Internet Radio"
+        fav = "FT2|ALLITEMS"
         if action == "Browse":
             object_id = _first(qs, "ObjectID", "0")
             flag = _first(qs, "BrowseFlag", "BrowseDirectChildren")
         else:  # Search / X_BrowseByLetter -> the flat station list
             object_id, flag = fav, "BrowseDirectChildren"
 
-        def item(i, st, parent, oid=None):
+        def item(i, st, parent, oid=None, res_path=None):
             oid = oid or f"{parent}|C{i}"
+            # The real portal ALWAYS includes <res> (pcap: .../r/27/84/8427.m3u);
+            # an item without it makes the radio fail to resolve the stream and
+            # reboot after closing the connection (seen live 2026-12-15). Point
+            # at our own /station/<i>.m3u (or /alarm/<i>.m3u for alarm items)
+            # even when no stream URL is configured — that endpoint always
+            # serves a parseable m3u.
+            path = res_path or f"/station/{i}.m3u"
             res = (
                 '<res protocolInfo="SHOUTCAST/SHOUTCAST:*:MP3:*" bitrate="16000">'
-                f"http://p.flowlive.com/station/{i}.m3u</res>"
-                if st.url
-                else ""
+                f"http://p.flowlive.com{path}</res>"
             )
             return (
                 f'<item id="{oid}" parentID="{parent}" restricted="1" '
@@ -1201,12 +1521,12 @@ class PureHandler(BaseHTTPRequestHandler):
                 f"{res}</item>"
             )
 
-        def folder(parent):
+        def folder(cid, parent, title="My favourites"):
             return (
-                f'<container id="{fav}" parentID="{parent}" '
+                f'<container id="{cid}" parentID="{parent}" '
                 f'childCount="{len(stations)}" restricted="1" searchable="0" '
                 'sorted="1">'
-                f"<dc:title>{_esc(fav_title)}</dc:title>"
+                f"<dc:title>{_esc(title)}</dc:title>"
                 "<upnp:class>object.container.storageFolder.directory."
                 "favourites.radioHome</upnp:class></container>"
             )
@@ -1214,28 +1534,71 @@ class PureHandler(BaseHTTPRequestHandler):
         if flag == "BrowseMetadata":
             if object_id in ("0", ""):  # the root container itself
                 inner = (
-                    '<container id="0" parentID="-1" childCount="1" '
+                    '<container id="0" parentID="-1" '
+                    f'childCount="{len(stations)}" '
                     'restricted="1" searchable="0"><dc:title>Root</dc:title>'
                     "<upnp:class>object.container</upnp:class></container>"
                 )
                 x_parent, n = "-1", 1
             elif "|C" in object_id:  # a station item -> echo its id back
                 tail = object_id.rsplit("C", 1)[-1]
-                idx = int(tail) if tail.isdigit() and int(tail) < len(stations) else 0
                 parent = object_id.rsplit("|", 1)[0]
-                inner = (
-                    item(idx, stations[idx], parent, oid=object_id) if stations else ""
-                )
+                if object_id.startswith("alarms"):
+                    # Alarm item (the id the radio stores in NVS, e.g.
+                    # alarms|GI40633|C354398): serve the --alarm-url/--alarms-dir
+                    # stream, falling back to the main stations.
+                    alarm_stations = self.lounge.alarm_station_list()
+                    idx = (
+                        int(tail)
+                        if tail.isdigit() and int(tail) < len(alarm_stations)
+                        else 0
+                    )
+                    inner = (
+                        item(
+                            idx,
+                            alarm_stations[idx],
+                            parent,
+                            oid=object_id,
+                            res_path=f"/alarm/{idx}.m3u",
+                        )
+                        if alarm_stations
+                        else ""
+                    )
+                else:
+                    idx = (
+                        int(tail) if tail.isdigit() and int(tail) < len(stations) else 0
+                    )
+                    inner = (
+                        item(idx, stations[idx], parent, oid=object_id)
+                        if stations
+                        else ""
+                    )
                 x_parent, n = parent, 1
-            else:  # a container (the favourites folder)
-                inner = folder(fav_parent)
-                x_parent, n = fav_parent, 1
-        elif object_id in ("0", ""):  # root children -> the one favourites folder
-            inner = folder("0")
-            x_parent, n = "0", 1
-        else:  # inside a container -> the station items (parentID == browsed id)
-            inner = "".join(item(i, st, object_id) for i, st in enumerate(stations))
-            x_parent, n = object_id, len(stations)
+            else:  # a container -> echo the browsed id back (see docstring)
+                parent = object_id.rsplit("|", 1)[0] if "|" in object_id else "0"
+                inner = folder(object_id, parent)
+                x_parent, n = parent, 1
+        else:
+            # Children: the root (ObjectID=0, the Lounge home screen) lists the
+            # station items directly — "favourites shown by default" — keeping
+            # the FT2|ALLITEMS|C<i> ids the radio may already have cached. Inside
+            # a container the items carry the browsed id as parentID.
+            if object_id in ("0", ""):
+                inner = "".join(
+                    item(i, st, "0", oid=f"{fav}|C{i}") for i, st in enumerate(stations)
+                )
+                x_parent, n = "0", len(stations)
+            elif object_id.split("|", 1)[0] == "alarms":
+                # The alarms container lists the alarm stream(s).
+                alarm_stations = self.lounge.alarm_station_list()
+                inner = "".join(
+                    item(i, st, object_id, res_path=f"/alarm/{i}.m3u")
+                    for i, st in enumerate(alarm_stations)
+                )
+                x_parent, n = object_id, len(alarm_stations)
+            else:
+                inner = "".join(item(i, st, object_id) for i, st in enumerate(stations))
+                x_parent, n = object_id, len(stations)
 
         didl = _DIDL_OPEN + inner + "</DIDL-Lite>"
         return (
@@ -1258,7 +1621,8 @@ class PureHandler(BaseHTTPRequestHandler):
         if action == "GetTime":
             tz = _first(qs, "Timezone") or None
             body = f"time={_lounge_time(tz)}".encode()
-            self._send(200, body, "text/html; charset=utf-8")
+            # The capture shows GetTime answered with no-cache + Pragma.
+            self._send(200, body, "text/html; charset=utf-8", no_cache=True)
             return
         # Anything else on this endpoint: harmless empty ack.
         self._xml(soap(action or "Unknown"))
@@ -1447,6 +1811,28 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "precedence over --radio-url.",
     )
     parser.add_argument(
+        "--alarm-url",
+        dest="alarm_url",
+        default="",
+        metavar="URL",
+        help="URL the radio's alarm source (the alarms|… item) should play: a "
+        "direct audio stream or a .m3u/.pls playlist. Optional; if unset the "
+        "alarm falls back to the first main station. Served as /alarm.m3u and "
+        "referenced by the alarm item's <res>.",
+    )
+    parser.add_argument(
+        "--alarm-name",
+        default="Alarm",
+        help="Display name of the alarm stream (single-alarm mode)",
+    )
+    parser.add_argument(
+        "--alarms-dir",
+        metavar="DIR",
+        help="Directory of .m3u/.m3u8/.pls files used for alarm items "
+        "(alarms|… ObjectIDs); each becomes /alarm/<i>.m3u. Takes precedence "
+        "over --alarm-url.",
+    )
+    parser.add_argument(
         "--debug",
         "-d",
         "--verbose",
@@ -1457,24 +1843,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "headers, bodies, credential plaintext)",
     )
     parser.add_argument(
-        "--advertise-upgrade",
-        action="store_true",
-        help="Advertise a firmware upgrade in X_GetInfo/X_GetSoftwareUpgradeList "
-        "(RE probing only; the radio is not known to act on it yet, and no real "
-        "image is served unless you point --upgrade-url at one). Off by default.",
-    )
-    parser.add_argument(
-        "--upgrade-build",
-        metavar="VER",
-        default="2.53.1.66.0.0.005",
-        help="Version to advertise when --advertise-upgrade is set "
-        "(default: %(default)s, one build above the shipped 2.53.1.65).",
-    )
-    parser.add_argument(
-        "--upgrade-url",
-        metavar="URL",
-        default="",
-        help="Url offered for the advertised upgrade (left empty = no real image).",
+        "--register-key",
+        dest="register_keys",
+        action="append",
+        default=[],
+        metavar="KEY",
+        help="Extra candidate key for the X_RegisterDevice Response blob "
+        "(plain text; repeatable). The register reply rotates through "
+        'LOUNGE_KEY, the device MAC, these, and "50501212" until one '
+        "verifies on the radio; polling requests lock the working one. "
+        "Use to probe a specific radio's NVS-loaded key, e.g. "
+        "--register-key mac_0021E887D63D.",
     )
     return parser.parse_args(argv)
 
@@ -1512,27 +1891,29 @@ def main(argv: list[str] | None = None) -> int:
                 "no stations found in %s; falling back to --radio-url",
                 args.stations_dir,
             )
-    upgrade: dict[str, str] | None = None
-    if args.advertise_upgrade:
-        upgrade = {
-            "internal_build": args.upgrade_build,
-            "build_number": args.upgrade_build,
-            "user_version": args.upgrade_build,
-            "level": "1",
-            "url": args.upgrade_url,
-            "description": "Firmware update",
-        }
-        log.warning(
-            "ADVERTISING firmware upgrade %s (url=%s) -- RE probing; "
-            "the radio is not known to act on this yet",
-            args.upgrade_build,
-            args.upgrade_url or "(none)",
-        )
+    alarm_stations: list[Station] = []
+    if args.alarms_dir:
+        alarm_stations = load_stations_dir(args.alarms_dir)
+        if alarm_stations:
+            log.info(
+                "loaded %d alarm stream(s) from %s: %s",
+                len(alarm_stations),
+                args.alarms_dir,
+                ", ".join(s.name for s in alarm_stations),
+            )
+        else:
+            log.warning(
+                "no alarm streams found in %s; falling back to --alarm-url",
+                args.alarms_dir,
+            )
     lounge = Lounge(
         radio_url=args.radio_url,
         stream_name=args.stream_name,
         stations=stations,
-        software_upgrade=upgrade,
+        alarm_url=args.alarm_url,
+        alarm_stations=alarm_stations,
+        alarm_name=args.alarm_name,
+        extra_register_keys=tuple(k.encode("utf-8") for k in args.register_keys),
     )
     if not stations and not args.radio_url.strip():
         log.info("no stations and no --radio-url set: Browse/playlists will be empty")
