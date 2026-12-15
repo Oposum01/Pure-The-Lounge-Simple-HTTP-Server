@@ -23,9 +23,14 @@ import struct
 import sys
 
 # Resolve relative to this module so the server works from any CWD (e.g. systemd).
-ELF = os.path.join(os.path.dirname(os.path.abspath(__file__)), "conwy.app.elf")
-_ELF_BASE = 0x10005000
-_P_VA, _S_VA = 0x1017F648, 0x1017F690
+ELF = os.path.join(os.path.dirname(os.path.abspath(__file__)), "re", "conwy.app.elf")
+# The Blowfish P-array + S-boxes are the canonical constants seeded from the
+# digits of pi (P[0] == 0x243F6A88). Locate them by that marker instead of a
+# hardcoded address, so this works against any conwy.app.elf build — the two
+# known firmware images place the table at different offsets (0x1017F648 in the
+# bundled binary, 0x1018F14C in the larger v7 image).
+_PI_MARKER = struct.pack("<I", 0x243F6A88)
+_S0_CANON = 0xD1310BA6  # first S-box word; rejects a stray marker hit
 
 
 # --------------------------------------------------------------------------
@@ -37,11 +42,14 @@ def _load_blowfish_tables(
 ) -> tuple[tuple[int, ...], tuple[tuple[int, ...], ...]]:
     with open(path, "rb") as fh:
         data = fh.read()
-    p = struct.unpack_from("<18I", data, _P_VA - _ELF_BASE)
-    s = tuple(
-        struct.unpack_from("<256I", data, _S_VA - _ELF_BASE + 1024 * k)
-        for k in range(4)
-    )
+    off = data.find(_PI_MARKER)
+    if off < 0:
+        raise ValueError(f"Blowfish pi-tables (marker 0x243F6A88) not found in {path}")
+    # 18 P-array words (72 bytes) directly followed by 4x256 S-box words.
+    p = struct.unpack_from("<18I", data, off)
+    s = tuple(struct.unpack_from("<256I", data, off + 72 + 1024 * k) for k in range(4))
+    if s[0][0] != _S0_CANON:
+        raise ValueError(f"Blowfish tables at {off:#x} in {path} are not canonical")
     return p, s
 
 

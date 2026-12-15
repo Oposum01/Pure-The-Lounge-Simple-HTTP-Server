@@ -32,9 +32,9 @@ class MetaFacts(unittest.TestCase):
 class DisassemblyFacts(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        if not os.path.exists("conwy.dis"):
-            raise unittest.SkipTest("conwy.dis not present; run ./disas-conwy.sh")
-        cls.insns = lounge_re_funcs.parse("conwy.dis")
+        if not os.path.exists(lounge_re_funcs._DEFAULT_DIS):
+            raise unittest.SkipTest("conwy.dis not present; run re/disas-conwy.sh")
+        cls.insns = lounge_re_funcs.parse()
 
     def test_entry_is_meta_code(self):
         # __start at 0x1000a6c0 should begin with a META MOV of the frame pointer.

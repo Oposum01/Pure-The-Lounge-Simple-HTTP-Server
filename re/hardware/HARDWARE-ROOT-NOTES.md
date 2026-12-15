@@ -231,9 +231,10 @@ needs mksquashfs 3.0); and the two 16550A UARTs.
 ## Tooling notes
 The on‑device busybox is minimal: it has `cat`, `ls`, `cp`, `mount`, `ping`,
 `nslookup`, `udhcpc`, but **no** `dd`/`nc`/`wget`/`tftp`/`od`/`grep`/`sed`/
-`strings`/`i2c-tools`/compiler. Byte‑exact binary transfer over the telnet pty
-is impossible (cooked‑mode OPOST expands TABs lossily); text streams fine. The
-clean binary channel is DFU.
+`strings`/`i2c-tools`/compiler. The *raw* telnet pty mangles bytes (cooked‑mode
+OPOST expands TABs lossily), so a naïve binary copy fails; text streams fine. But
+binary transfer **does** work with an encoding workaround — `push_run.py` gets code
+in and the dump tool gets bytes out (see below) — and DFU is the clean channel.
 
 **Running your own code without flashing** — see
 [`meta-toolchain/`](meta-toolchain/) (developer tooling). It cross-builds small

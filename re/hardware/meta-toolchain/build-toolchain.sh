@@ -4,8 +4,18 @@
 # There is no prebuilt metag toolchain to download any more: metag was removed
 # from GCC, Buildroot and crosstool-NG around 2018, and Codescape ships MIPS
 # only. binutils 2.30 is about the last release that still carries the metag
-# backend, and gas + ld from it are all we need (we hand-wrap ELFs ourselves, so
-# no libc/gcc is required).
+# backend, and gas + ld from it are enough for standalone *assembler* programs
+# that use no libraries (we hand-wrap ELFs ourselves, so no libc/gcc is needed).
+#
+# Caveats for anything beyond that:
+#   * C code needs a compiler: GCC 4.2.4 builds metag with the patch from
+#     img-meta/metag-buildroot.
+#   * A program linked against the RADIO's own libraries needs
+#     binutils-2.30-siesta-plt.patch applied before ./configure below: the radio's
+#     ld-uClibc expects PLT entries indexed by byte offset (0, 12, 24, ...), while
+#     stock binutils 2.30 emits a sequential index (0, 1, 2, ...) and the loader
+#     then reads the wrong slot and crashes on the first library call. Standalone
+#     asm programs (no PLT) are unaffected.
 #
 #   ./build-toolchain.sh [install-prefix]     # default: $HOME/metag-tc
 #

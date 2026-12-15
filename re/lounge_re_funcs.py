@@ -13,8 +13,11 @@ Usage:
     python3 lounge_re_funcs.py            # expects ./conwy.dis
 """
 
+import os
 import re
 import sys
+
+_DEFAULT_DIS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "conwy.dis")
 
 STRINGS = {
     "xlogin.c (source name)": 0x10177BB8,
@@ -28,7 +31,7 @@ STRINGS = {
 LINE = re.compile(r"\s*([0-9a-f]+):\s+[0-9a-f]+\s+(\S+)\s*(.*)")
 
 
-def parse(path="conwy.dis"):
+def parse(path=_DEFAULT_DIS):
     insns = []
     with open(path) as fh:
         for ln in fh:

@@ -19,7 +19,7 @@ below needs a small trick.
 
 | | |
 |---|---|
-| `build-toolchain.sh` | build metag gas+ld from GNU binutils 2.30 |
+| `build-toolchain.sh` | build metag gas+ld from GNU binutils 2.30 (asm-only; C needs GCC 4.2.4, and code linked against the radio's libs needs `binutils-2.30-siesta-plt.patch` — see the script header) |
 | `link.ld` | linker script (code at `0x10000054`, `_buf` scratch symbol) |
 | `wrap_elf.py` | turn `objcopy -O binary` output into a kernel-loadable ELF |
 | `build_meta.sh` | `.s` → runnable `.tiny` (assemble, link, objcopy, wrap) |
@@ -111,10 +111,13 @@ Mainline metag binutils emit `e_machine = 174` (EM_METAG). **The vendor 2.4
 loader rejects that** — genuine device executables carry a stale
 `e_machine = 95` (0x5f, "VideoCore") with `e_flags = 0`. So:
 
-* **To RUN on the radio:** don't reuse `ld`'s ELF. `objcopy -O binary` the code
-  and bolt on a hand-made 84-byte ELF (52-byte header + one `PT_LOAD`) with
-  `e_machine = 95`, load vaddr `0x10000000`, entry `0x10000054`. That's exactly
-  what `wrap_elf.py` does (and why `link.ld` links to `0x10000054`).
+* **To RUN on the radio:** the loader only needs `e_machine = 95`.
+  * *Dynamically linked* programs (against the radio's libs): keep `ld`'s own ELF
+    and just set `e_machine` to 95 — that is what `link.sh` does.
+  * *Standalone / hand-wrapped* code: `objcopy -O binary` the code and bolt on a
+    hand-made 84-byte ELF (52-byte header + one `PT_LOAD`) with `e_machine = 95`,
+    load vaddr `0x10000000`, entry `0x10000054` — what `wrap_elf.py` does (and why
+    `link.ld` links to `0x10000054`).
 * **To DISASSEMBLE a device binary:** the opposite patch — copy it and write
   `174` (`0xae 0x00`) at file offset `0x12`, then
   `metag-...-objdump -d` decodes it:
