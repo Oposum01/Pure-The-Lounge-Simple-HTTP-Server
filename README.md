@@ -36,6 +36,10 @@ details.
   the stream (each is served as its own playlist). Verified on a real Siesta Flow.
 - **Alarm clock on "The Lounge"** — wake up to an internet station again (the
   Siesta Flow can alarm on DAB+/FM/"The Lounge", but not the UPnP media-player).
+  The alarm source (`alarms|…` item) can play a **different** stream from the
+  Lounge stations: use `--alarm-url` for one alarm stream or `--alarms-dir` for
+  several (served as `/alarm/<i>.m3u`). If neither is set the alarm falls back to
+  the first main station.
 - **Clock sync** — the radio sets its time from the server (`GetTime`).
 - **Runs unattended** — one hardened `systemd` service, one log line per request.
 - **Optional: a root shell on the radio** — flashing the included
@@ -67,7 +71,9 @@ Specifically, it answers:
 | `POST /radioportal/content.cds` | the `X_Login` handshake (including the post-registration login) |
 | `GET /radioportal/content.cds?action=…` | the post-login polling API (`X_GetInfo`, `Browse`, `X_GetUserInfo`, …) |
 | `GET /radioportal/simple.cds?action=GetTime` | clock sync (plain-text `time=…`) |
-| `GET *.m3u` / `*.asx` | the playlist for your stream |
+| `GET /station/<i>.m3u` | playlist for station *i* (`--stations-dir`); also the `<res>` target in Browse items |
+| `GET /alarm.m3u`, `/alarm/<i>.m3u` | playlist for the alarm stream (`--alarm-url` / `--alarms-dir`) |
+| `GET *.m3u` / `*.asx` | the playlist for your stream (first station) |
 
 ### What it changes about the radio's behaviour
 
@@ -83,6 +89,10 @@ radio never learns about them:
   media ("DMD") actions are acknowledged without any transaction, so no shop
   appears and nothing is bought.
 - **Account/registration pages, favourites sync** — acknowledged but not stored.
+  `X_RegisterUser` (the "Register with the Lounge" code entry, manual §2.2) is
+  accepted with **any** code — it cannot be validated locally and the server
+  never contacts connect.pure.com — so a clean, never-registered radio can
+  complete registration against the local server.
 - **Firmware updates** — the server always reports "no update available", so the
   radio never downloads one (the firmware is unsigned, so the safe stance is to
   never offer an image at all).
@@ -146,15 +156,18 @@ python3 pure_lounge_server.py --host 127.0.0.1 --port 8080 \
     --radio-url http://radio.example.org:8000/stream.mp3 --debug
 ```
 
-### Multiple stations
-With `--stations-dir`, the radio's **"Lounge"** source becomes a small menu: it
-shows an *Internet Radio* folder, and inside it every station from the folder.
-Scroll with the up/down keys (or open the menu) to switch between them; each
-station is served as its own `/station/<i>.m3u` playlist. This reproduces the
-original portal's favourites tree (a `favourites.radioHome` container of
-`audioBroadcast.netRadio` items, each Browse reply carrying `<pure:X_ParentID>`),
-which is what the radio needs or it shows *"check your service status."* A single
-`--radio-url` still works and skips the menu.
+### Stations in The Lounge
+The radio fetches the Lounge home screen as the children of `ObjectID=0` when
+the source is selected, so the server lists the station **items** there
+directly — the "favourites shown by default" behaviour — meaning the stream(s)
+are on screen the moment The Lounge is picked. With `--stations-dir`, scroll
+with the up/down keys to switch between them; each station is served as its own
+`/station/<i>.m3u` playlist. Items are `audioBroadcast.netRadio` with a
+SHOUTCAST `<res>`, and every Browse reply carries `<pure:X_ParentID>` — the shape
+the radio needs or it shows *"check your service status."* A `BrowseMetadata` on
+a container echoes the browsed `ObjectID` back as the container's `id` (the
+radio matches replies by id — replying with a different id makes the source
+menu render empty until the user scrolls). A single `--radio-url` works too.
 
 | Option | Default | Description |
 |--------|---------|-------------|
@@ -163,6 +176,9 @@ which is what the radio needs or it shows *"check your service status."* A singl
 | `--port` | `80` | Listen port |
 | `--stream-name` | `Local Internet Radio` | Station title (single-station mode) |
 | `--stations-dir` | *(unset)* | A folder of `.m3u`/`.m3u8`/`.pls` files; each becomes a station the radio can switch between in the Lounge menu. Takes precedence over `--radio-url` |
+| `--alarm-url` | *(unset)* | Stream the radio's **alarm** source plays (the `alarms\|…` item), served as `/alarm.m3u`. Falls back to the first main station if unset |
+| `--alarms-dir` | *(unset)* | Folder of `.m3u`/`.m3u8`/`.pls` files for alarm items, served as `/alarm/<i>.m3u`. Takes precedence over `--alarm-url` |
+| `--alarm-name` | `Alarm` | Display name of the alarm stream (single-alarm mode) |
 | `--debug`, `-d` (alias `-v`) | off | Detailed debug output (raw requests, headers, response bodies, decrypted credential) |
 
 ### Why a URL, and why a playlist is fine
@@ -176,11 +192,13 @@ By default the log shows one readable line per request, so you can follow what
 the radio is doing:
 
 ```
-22:05:45  login phase 2 (140-char credential) -> establishing session
-22:05:45  192.168.0.151 POST /radioportal/content.cds -> 200  [X_Login handshake]
-22:05:45  192.168.0.151 GET  /radioportal/content.cds -> 200  [GetSystemUpdateID (check whether the portal data changed)]
-22:05:45  192.168.0.151 GET  /radioportal/simple.cds  -> 200  [clock sync (GetTime)]
-22:05:45  192.168.0.151 GET  /r/27/84/8427.m3u         -> 200  [request playlist (m3u)]
+15:18:48  recognised radio: Siesta Flow, firmware 2.53.1.65.0.0.005
+15:18:48  radio posted X_RegisterDevice (acknowledged)
+15:18:48  login (120-char credential) -> session-completing reply
+15:18:48  192.168.0.151 POST /radioportal/content.cds -> 200  [login or posted action]
+15:18:57  192.168.0.151 GET  /radioportal/content.cds -> 200  [GetSystemUpdateID (check whether the portal data changed)]
+15:18:58  192.168.0.151 GET  /radioportal/simple.cds  -> 200  [clock sync (GetTime)]
+15:20:03  192.168.0.151 GET  /station/0.m3u            -> 200  [request playlist (m3u)]
 ```
 
 Use `--debug` if something isn't working: it adds the full request line,
@@ -215,9 +233,11 @@ pure-lounge.service`.
 
 ## Limitations
 
-- It does not reproduce the radio's credential cryptography — it simply accepts
-  the login by replying as the portal did (see the RE notes for the recovered
-  details).
+- It does not need to verify the radio's credential — but it **does** craft
+  the `pure:Response` blobs in the register/login replies (Blowfish-CBC +
+  HMAC-SHA256 under the firmware's register key, then under the session key it
+  hands out), because a reply whose `Response` fails that check makes the radio
+  loop `X_RegisterDevice` → `X_Login` forever (see re/FIRMWARE-RE-NOTES.md).
 - Album art / slideshow images are not served; cover images may be missing.
 
 ## The radio (hardware)
@@ -232,7 +252,7 @@ flashing, in [`re/hardware/HARDWARE-ROOT-NOTES.md`](re/hardware/HARDWARE-ROOT-NO
 | OS | Linux 2.4.34.5, busybox 1.2.1, uClibc 0.9.28, GStreamer 0.10 |
 | RAM | 28 MB |
 | Flash | **AT45DB321x** SPI DataFlash; read-only SquashFS root (kernel `squashfs 3.1` driver) |
-| Wi-Fi | Marvell 88W8686 (**gSPI**, not SDIO; kernel modules `gspi8686.o` / `gspi-vivaldi.o`) |
+| Wi-Fi | Marvell 88W8686 (SDIO) |
 | Display | `/dev/alpha_lcd` over SPI |
 | Buttons | GPIO (`/dev/c2_gpio4..8`), read by `conwy` — not the Linux input subsystem |
 | Serial | two 16550A UARTs in-kernel (`ttyS0`/`ttyS1`); no populated header |
