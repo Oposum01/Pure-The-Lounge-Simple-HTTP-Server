@@ -48,6 +48,16 @@ The 60 s delay is a safety window: if `telnetd` ever misbehaves you still have a
 minute to reach the firmware‑upgrade menu. `telnetd` starts **after** `conwy`
 (the radio app), which is backgrounded with `&`, so nothing blocks the UI.
 
+### Removing the root shell again (back to stock)
+
+Re-flash your own pristine dump (your pre-flashing backup, e.g.
+`siesta_v51_backup.bin` — stock build 001, no `telnetd`) with the same
+`dnload.py` command as below. DFU never touches NVS, so Wi-Fi, the portal
+record and alarms survive; the radio then runs stock firmware with no network
+shell. (001 and 005 are functionally identical — see
+[`../FIRMWARE-RE-NOTES.md`](../FIRMWARE-RE-NOTES.md) — so the older backup is
+a perfectly good long-term image.)
+
 ### How it was built (to make your own)
 The firmware is **unsigned** (CRC32 only; every partition‑table entry's 4th word
 is `0x00000000`), so modified images are accepted.
@@ -93,30 +103,19 @@ brick:
 - DFU only reaches loader + kernel + rootfs; **NVS (your Wi‑Fi and settings) is
   outside that window**, so your configuration survives every flash.
 
-This isn't theory: during development a broken rootfs hung at the splash and the
-radio recovered itself this way every single time. **Keep a backup, take your
-time, and don't be afraid to experiment.**
-
-**One caveat to the fallback, worth knowing before you modify `conwy` itself.**
-The auto‑DFU trigger is the *watchdog firing* (see *Hardware map → Watchdog*), which
-needs conwy to stop kicking it. A **clean** failure recovers: conwy crashing, or
-never starting (e.g. a broken rootfs, as above), stops the kick → reset → DFU. But a
-**soft hang** — conwy's watchdog thread still running while the UI is wedged — would
-keep the watchdog fed and **not** fall back to DFU. So when patching conwy, prefer
-changes that fail *early and hard* (conwy doesn't start at all) over ones that could
-leave it half‑alive. The one strong backstop: the **first‑stage loader `LDRS` sits
-*below* `0x665A0`, outside the DFU window** (see *Flash / partition layout*), so no
-DFU or OTA write can ever corrupt it — the earliest boot‑vs‑DFU decision is
-unflashable. (The main loader `LDLK`/`LDLZ` *is* inside the window; the on‑screen
-"Waiting for upgrade" strings live there, in a custom‑compressed multi‑stage image,
-not in `conwy`.)
+**Always keep a backup of your own unmodified dump before flashing.**
 
 It is plain **DFU 1.01** (not ST DfuSe), block‑sequential, transfer size 528.
 
-**`dfu-util` is unreliable for *writing* here** — it often aborts at the initial
-status check (`status(14)`/`status(15)`) *before* writing anything (a failed
-attempt writes nothing, so it's safe). The reliable writer is the included
-pyusb script [`dnload.py`](dnload.py):
+**Use the included pyusb scripts, not `dfu-util`** — `dfu-util` often aborts at the
+initial status check on this device (a failed attempt writes nothing). The
+reliable writer is [`dnload.py`](dnload.py). USB access needs permission: either
+run with `sudo`, or install the udev rule once and work unprivileged:
+
+```bash
+sudo cp 99-siesta-dfu.rules /etc/udev/rules.d/
+sudo udevadm control --reload-rules      # then replug the radio
+```
 
 ```bash
 python3 -m venv venv && venv/bin/pip install pyusb
@@ -145,16 +144,8 @@ venv/bin/python -I upl.py probe.bin --size 0x10000  # quick 64 KiB probe first
 It reads the DFU window (`0x665A0 .. 0x420000`: loader + kernel + SQFS + FREE),
 which is everything a flash can touch; NVS is below it and is not read.
 
-**Product ID varies by unit/session.** The notes above refer to `149a:0158`, but
-a radio seen in the field enumerated as **`149a:0141`**. `dfu-util` prints the
-actual ID when it claims the device — pass it to the scripts with
-`--pid 0x0141` (or `dnload.py`-style `idProduct`, which you may need to edit).
-If `dfu-util` reports `Device ID 149a:0141` followed by
-`DFU state(2) = dfuIDLE, status(14) = Something went wrong…`, that is exactly the
-case these scripts handle.
-
-> **Always keep a backup** of your own unmodified dump before flashing. Writing
-> the original back is self‑identical, so a partial write can't corrupt it.
+**Product ID varies by unit/session** (`149a:0158` and `149a:0141` both seen):
+pass the ID your unit enumerates with as `--pid`.
 
 ## Flash / partition layout
 
@@ -180,7 +171,7 @@ PSK (64 hex)**, not the plaintext passphrase.
 ## Hardware map
 
 - **CPU:** Imagination **META** 1.2 @ 133.9 MHz, Linux 2.4.34.5, busybox 1.2.1,
-  uClibc 0.9.28, GStreamer 0.10. (`conwy.app.elf` is a META binary with a stale
+  uClibc 0.9.28, GStreamer 0.10. (`re/conwy.app.elf` is a META binary with a stale
   `e_machine=0x5f`; patch it to `0xae` and `metag-linux-gnu-objdump` decodes it
   — see `../FIRMWARE-RE-NOTES.md`.)
 - **Display:** `/dev/alpha_lcd` (char 249) + `/dev/fb0..3` (char 29), driven
@@ -196,15 +187,6 @@ PSK (64 hex)**, not the plaintext passphrase.
 - **Serial:** two **16550A UARTs** exist in‑kernel — `ttyS00 @0x02020000`
   (irq 76) and `ttyS01 @0x02021000` (irq 77). No pin header is populated, but if
   you find the pads, `ttyS0` is a live console (handy for deeper debugging).
-- **Watchdog:** there is **no `/dev/watchdog` and no watchdog kernel module** —
-  conwy runs its own from userspace. A timer thread (`0x1012d86c`) waits on a timed
-  semaphore and, on each timeout, fires a callback that kicks the watchdog through
-  the SoC **control registers** (`/dev/ctreg`, `ioctl 0x80044300`, MMIO at
-  `0x02000004`/`0x02000008`) — an **on‑SoC watchdog**, not a GPIO‑toggled external
-  supervisor (the `c2_gpio` lines are general I/O for buttons/LEDs, read/written as
-  ASCII). It is hardware‑enforced: ptrace‑attaching to a *single* conwy thread does
-  **not** reset the radio, because the other threads keep kicking; stop all kicking
-  and it resets. That reset is what leads to DFU recovery after a hung boot.
 
 ## The boot log, and how it was captured
 Full early boot log: [`bootlog_v7.txt`](bootlog_v7.txt).
@@ -231,29 +213,6 @@ needs mksquashfs 3.0); and the two 16550A UARTs.
 ## Tooling notes
 The on‑device busybox is minimal: it has `cat`, `ls`, `cp`, `mount`, `ping`,
 `nslookup`, `udhcpc`, but **no** `dd`/`nc`/`wget`/`tftp`/`od`/`grep`/`sed`/
-`strings`/`i2c-tools`/compiler. The *raw* telnet pty mangles bytes (cooked‑mode
-OPOST expands TABs lossily), so a naïve binary copy fails; text streams fine. But
-binary transfer **does** work with an encoding workaround — `push_run.py` gets code
-in and the dump tool gets bytes out (see below) — and DFU is the clean channel.
-
-**Running your own code without flashing** — see
-[`meta-toolchain/`](meta-toolchain/) (developer tooling). It cross-builds small
-Meta binaries and runs them from `/tmp` (tmpfs) over telnet, which works around
-the limits above: bytes go *in* via busybox `echo -ne '\NNN'` (reconstructs raw
-bytes exactly), and *out* via a tiny Meta binary that `read()`s a device and
-streams it over a TCP socket — bypassing the pty entirely. That is how the
-byte-exact flash dumps were made, and how to build custom on-device tools. It
-also documents the `e_machine` patch in both directions (`0x5f` to run on the
-radio, `0xae` to disassemble a device binary).
-
-**Live memory is read‑only to a debugger on this kernel.** You can *read* another
-process's memory (ptrace `ATTACH` + `wait4` reaps the stop, then read `/proc/PID/mem`),
-and that is how the offer oracle above was observed. But you **cannot write** it:
-ptrace `POKETEXT`/`POKEDATA` return 0 yet change nothing (verified against read‑only
-text, fresh bss, and resident RW data, value‑ and pointer‑form), and writing
-`/proc/PID/mem` returns `EINVAL` (the 2.4 vendor kernel's `mem` file has no write
-method). Note too that the raw ptrace `PEEK` syscall stores the word *through* the
-`data` pointer (pass a real buffer, not `0`), unlike the glibc wrapper. The practical
-upshot: **live code patching / software breakpoints are not possible** — to change
-conwy's behaviour you must patch the on‑flash image and DFU it, not poke the running
-process.
+`strings`/`i2c-tools`/compiler. Byte‑exact binary transfer over the telnet pty
+is impossible (cooked‑mode OPOST expands TABs lossily); text streams fine. The
+clean binary channel is DFU.
