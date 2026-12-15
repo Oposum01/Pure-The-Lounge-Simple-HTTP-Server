@@ -11,7 +11,7 @@ internet radio and the alarm "Lounge" source keep working, without the radio
 touching Pure or any third party.
 
 The repo also contains reverse-engineering material for the radio's firmware
-application (`conwy.app.elf`) and a loosely-related META emulation harness.
+application (`re/conwy.app.elf`) and a loosely-related META emulation harness.
 
 ### Hard constraints (do not violate)
 
@@ -20,7 +20,7 @@ application (`conwy.app.elf`) and a loosely-related META emulation harness.
   `<SoftwareUpgrade>`/`Url` (see below). The firmware itself is **not signed**
   (CRC32 only) and modified images flashed over USB-DFU do boot — that separate,
   deliberate, user-driven route (a telnet root shell, the flash layout) is
-  documented in [`hardware/HARDWARE-ROOT-NOTES.md`](hardware/HARDWARE-ROOT-NOTES.md)
+  documented in [`re/hardware/HARDWARE-ROOT-NOTES.md`](re/hardware/HARDWARE-ROOT-NOTES.md)
   and is out of scope for this server. (The original author's "can't disassemble
   it" was a mistaken CPU assumption — it is Imagination META, now disassembled.)
 - **Answer only the radio's own endpoints.** Never fetch anything from Pure (or
@@ -30,7 +30,7 @@ application (`conwy.app.elf`) and a loosely-related META emulation harness.
   `X_GetInfo` (it would make the radio try to download firmware). The update
   check must stay "none available".
 - **Don't fabricate protocol details.** The captured portal exchange in
-  `Siesta-Flow-after-coldboot-play-lounge.pcap` and the firmware disassembly are
+  `re/Siesta-Flow-after-coldboot-play-lounge.pcap` and the firmware disassembly are
   the source of truth. Match response *element names* exactly — e.g.
   `GetSystemUpdateID`/`Browse`/`Search` responses have **no** `X_` prefix, while
   most others do (`X_GetInfoResponse`, …). Getting this wrong makes the radio
@@ -41,21 +41,21 @@ application (`conwy.app.elf`) and a loosely-related META emulation harness.
 | Path | What it is |
 |------|-----------|
 | `pure_lounge_server.py` | **The deliverable**: the local portal server. |
-| `test_pure_lounge_server.py` | Tests for the server (replay the pcap request shapes). |
+| `tests/test_pure_lounge_server.py` | Tests for the server (replay the pcap request shapes). |
 | `lounge_crypto.py` | Verified Blowfish + XTEA primitives (tables read from the ELF). `--selftest`. |
-| `test_lounge_crypto.py` | Tests for the crypto primitives (incl. a firmware-derived CBC vector). |
-| `conwy_scan.py`, `lounge_re_funcs.py` | Helpers to analyse `conwy.dis`. |
-| `test_conwy_scan.py` | Tests for the ELF/META facts. |
-| `disas-conwy.sh` | Reproduces a correct META disassembly (`conwy.dis`). |
-| `emu-harness/` | META user-mode emulator harness that ran the firmware's key routine. |
-| `derive_portal_key.py`, `try_key_derivation.py` | Exploratory key-derivation scripts (kept for the record). |
+| `tests/test_lounge_crypto.py` | Tests for the crypto primitives (incl. a firmware-derived CBC vector). |
+| `re/conwy_scan.py`, `re/lounge_re_funcs.py` | Helpers to analyse `re/conwy.dis`. |
+| `tests/test_conwy_scan.py` | Tests for the ELF/META facts. |
+| `re/disas-conwy.sh` | Reproduces a correct META disassembly (`re/conwy.dis`). |
+| `re/emu-harness/` | META user-mode emulator harness that ran the firmware's key routine. |
+| `re/derive_portal_key.py`, `re/try_key_derivation.py` | Exploratory key-derivation scripts (kept for the record). |
 | `README.md` | User-facing docs: setup, DNS/firewall, protocol, limits. |
-| `FIRMWARE-RE-NOTES.md` | Firmware identity, tooling, located routines, findings. |
-| `conwy.app.elf` | The radio's Lounge application binary (input to the RE tools). |
-| `Siesta-Flow-after-coldboot-play-lounge.pcap` | Ground-truth capture of the portal. |
+| `re/FIRMWARE-RE-NOTES.md` | Firmware identity, tooling, located routines, findings. |
+| `re/conwy.app.elf` | The radio's Lounge application binary (input to the RE tools). |
+| `re/Siesta-Flow-after-coldboot-play-lounge.pcap` | Ground-truth capture of the portal. |
 
-Generated artifacts (git-ignored): `conwy.dis`, `.conwy_metag.elf`,
-`emu-harness/harness`, `emu-harness/enc2`, `emu-harness/seg*.bin`, caches.
+Generated artifacts (git-ignored): `re/conwy.dis`, `re/.conwy_metag.elf`,
+`re/emu-harness/harness`, `re/emu-harness/enc2`, `re/emu-harness/seg*.bin`, caches.
 
 ## Environment & tooling
 
@@ -73,13 +73,13 @@ Generated artifacts (git-ignored): `conwy.dis`, `.conwy_metag.elf`,
 
 ```bash
 # Tests (all of them; run from the repo root)
-python3 -m unittest -v test_pure_lounge_server.py test_lounge_crypto.py test_conwy_scan.py
+python3 -m pytest            # tests/ (conftest.py puts the repo root and re/ on sys.path)
 
 # Crypto self-check (verifies the Blowfish tables/vectors and XTEA round-trip)
 python3 lounge_crypto.py --selftest
 
 # Lint / format / types
-ruff check .            # or: ruff check *.py emu-harness/*.py
+ruff check .            # or: ruff check *.py re/emu-harness/*.py
 black --check .         # run under Python 3.14
 mypy *.py
 
@@ -95,8 +95,10 @@ every other request.
 
 Firmware RE (optional; needs podman):
 ```bash
-./disas-conwy.sh        # writes conwy.dis
-python3 lounge_re_funcs.py
+./re/disas-conwy.sh        # writes re/conwy.dis
+python3 re/lounge_re_funcs.py
+# Decompile conwy to C (builds unlace locally; output is git-ignored, not committed):
+./re/decompile-conwy.sh
 ```
 
 ## Conventions
@@ -116,6 +118,6 @@ python3 lounge_re_funcs.py
 
 1. Run the tests, `ruff check`, `black --check`, `mypy`.
 2. If you touch an endpoint's response, cross-check the element name against
-   the pcap (and `lounge_re_funcs.py`/`conwy.dis` when needed).
-3. Update `README.md` (user-facing) and/or `FIRMWARE-RE-NOTES.md` (RE) rather
+   the pcap (and `re/lounge_re_funcs.py`/`re/conwy.dis` when needed).
+3. Update `README.md` (user-facing) and/or `re/FIRMWARE-RE-NOTES.md` (RE) rather
    than leaving knowledge only in code comments.

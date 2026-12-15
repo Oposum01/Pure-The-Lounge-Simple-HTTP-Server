@@ -100,7 +100,7 @@ NETWORK_ID = "1"
 # the firmware's own key-derivation routine (0x100a8f00) in an emulator — it is
 # the same on every device. Kept here so we can *decode* what the radio sends
 # (for diagnostics); the server does not need it to accept the login. See
-# emu-harness/ and FIRMWARE-RE-NOTES.md.
+# re/emu-harness/ and re/FIRMWARE-RE-NOTES.md.
 LOUNGE_KEY = b"super secret key 54321 pure 2007"
 
 
@@ -291,7 +291,7 @@ def _esc(text: str) -> str:
 
 # The six children conwy's upgrade handler (0x100b8cd4) requires inside a
 # <SoftwareUpgrade>, in the firmware's order (xsoftwareupgrade.c). See
-# FIRMWARE-RE-NOTES.md ("Why a replacement server can't (yet) make the radio
+# re/FIRMWARE-RE-NOTES.md ("Why a replacement server can't (yet) make the radio
 # offer an update") for the full decompiled detection path.
 _UPGRADE_FIELDS = (
     ("InternalBuild", "internal_build"),
@@ -879,7 +879,7 @@ class PureHandler(BaseHTTPRequestHandler):
         # (192 chars, no '=' padding), URL-encoded ('+'->%2B, '/'->%2F).
         # Emit exactly that shape: a raw base64 value with '+', '/' and '='
         # is not stored by the radio, which then re-sends "Cookie: sdata="
-        # empty forever and the login loops (see FIRMWARE-RE-NOTES.md).
+        # empty forever and the login loops (see re/FIRMWARE-RE-NOTES.md).
         token = base64.b64encode(os.urandom(144)).decode("ascii").rstrip("=")
         token = quote(token, safe="")
         with self.lounge._lock:
@@ -948,7 +948,7 @@ class PureHandler(BaseHTTPRequestHandler):
         """
         credential = _first(form, "pure:CredentialObject")
         # The phase is identified by credential length alone; the other fields
-        # the radio sends (MAC, PV) are not used. See FIRMWARE-RE-NOTES.md.
+        # the radio sends (MAC, PV) are not used. See re/FIRMWARE-RE-NOTES.md.
         if len(credential) == CRED_LEN_PHASE_1:
             log.info("login phase 1 (128-char credential) -> sending session key")
         elif len(credential) == CRED_LEN_PHASE_2:

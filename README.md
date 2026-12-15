@@ -20,8 +20,8 @@ like — has been disassembled, both thanks to
 **[@dj1471](https://github.com/dj1471)**'s fork that is merged in here; several
 stations can now be switched from the radio's own menu; and a root shell has been
 obtained over USB-DFU. See [Credits](#credits) for who did what, and
-[`FIRMWARE-RE-NOTES.md`](FIRMWARE-RE-NOTES.md) /
-[`hardware/HARDWARE-ROOT-NOTES.md`](hardware/HARDWARE-ROOT-NOTES.md) for the
+[`re/FIRMWARE-RE-NOTES.md`](re/FIRMWARE-RE-NOTES.md) /
+[`re/hardware/HARDWARE-ROOT-NOTES.md`](re/hardware/HARDWARE-ROOT-NOTES.md) for the
 details.
 
 ## What works
@@ -39,13 +39,13 @@ details.
 - **Clock sync** — the radio sets its time from the server (`GetTime`).
 - **Runs unattended** — one hardened `systemd` service, one log line per request.
 - **Optional: a root shell on the radio** — flashing the included
-  `hardware/telnetd_image_v7.bin` over USB-DFU enables `telnetd`, giving a `root`
+  `re/hardware/telnetd_image_v7.bin` over USB-DFU enables `telnetd`, giving a `root`
   shell on the device's (busybox) Linux. This is independent of the server — you
   do **not** need it to use "The Lounge" — but it is handy for tinkering, and as
   a foothold on the device it opens up further possibilities we may build on in
   the future (on-device tweaks, reading stored settings, mapping the
   buttons/GPIO, …). See
-  [`hardware/HARDWARE-ROOT-NOTES.md`](hardware/HARDWARE-ROOT-NOTES.md).
+  [`re/hardware/HARDWARE-ROOT-NOTES.md`](re/hardware/HARDWARE-ROOT-NOTES.md).
 
 Deliberately **not** provided, to keep the radio local and safe: the paid music
 store, adverts/editorial, album art and slideshows, account/favourites sync, and
@@ -90,7 +90,7 @@ radio never learns about them:
 This is not primarily about "telemetry": the radio's outbound traffic is login,
 account/user info, browsing, and fetching adverts/art. The point is to make the
 radio a strictly local device and drop the obsolete to-Pure and third-party
-behaviour. See [`FIRMWARE-RE-NOTES.md`](FIRMWARE-RE-NOTES.md) for the full
+behaviour. See [`re/FIRMWARE-RE-NOTES.md`](re/FIRMWARE-RE-NOTES.md) for the full
 protocol and what each endpoint does.
 
 ### Security posture
@@ -223,16 +223,16 @@ pure-lounge.service`.
 ## The radio (hardware)
 
 Quick facts about the Siesta Flow itself (full detail, plus the root shell and
-flashing, in [`hardware/HARDWARE-ROOT-NOTES.md`](hardware/HARDWARE-ROOT-NOTES.md)):
+flashing, in [`re/hardware/HARDWARE-ROOT-NOTES.md`](re/hardware/HARDWARE-ROOT-NOTES.md)):
 
 | | |
 |---|---|
-| Firmware | **v5.1a** (`conwy` `2.53.1.65.005`), Pure's last V5.1 (Dec 2021) — the base of the telnet image in `hardware/` |
+| Firmware | **v5.1a** (`conwy` `2.53.1.65.005`), Pure's last V5.1 (Dec 2021) — the base of the telnet image in `re/hardware/` |
 | SoC / CPU | Frontier Silicon **Chorus 2**, Imagination **META** 1.2 @ 133.9 MHz |
 | OS | Linux 2.4.34.5, busybox 1.2.1, uClibc 0.9.28, GStreamer 0.10 |
 | RAM | 28 MB |
 | Flash | **AT45DB321x** SPI DataFlash; read-only SquashFS root (kernel `squashfs 3.1` driver) |
-| Wi-Fi | Marvell 88W8686 (SDIO) |
+| Wi-Fi | Marvell 88W8686 (**gSPI**, not SDIO; kernel modules `gspi8686.o` / `gspi-vivaldi.o`) |
 | Display | `/dev/alpha_lcd` over SPI |
 | Buttons | GPIO (`/dev/c2_gpio4..8`), read by `conwy` — not the Linux input subsystem |
 | Serial | two 16550A UARTs in-kernel (`ttyS0`/`ttyS1`); no populated header |
@@ -242,20 +242,20 @@ flashing, in [`hardware/HARDWARE-ROOT-NOTES.md`](hardware/HARDWARE-ROOT-NOTES.md
 - `pure_lounge_server.py` — the server.
 - `lounge_crypto.py` — (Blowfish/XTEA helpers used to decode credentials for
   logging; verified against the firmware).
-- `test_pure_lounge_server.py`, `test_lounge_crypto.py` — tests.
-- `FIRMWARE-RE-NOTES.md` — reverse-engineering notes: the radio's protocol, the
+- `tests/test_pure_lounge_server.py`, `tests/test_lounge_crypto.py` — tests.
+- `re/FIRMWARE-RE-NOTES.md` — reverse-engineering notes: the radio's protocol, the
   login/crypto details, and firmware tooling.
 - `AGENTS.md` — notes for contributors/agents.
-- `conwy.app.elf`, `Siesta-Flow-after-coldboot-play-lounge.pcap` — the firmware
+- `re/conwy.app.elf`, `re/Siesta-Flow-after-coldboot-play-lounge.pcap` — the firmware
   binary and portal capture used for the reverse engineering.
-- Reverse-engineering tooling: `disas-conwy.sh`, `conwy_scan.py`,
-  `lounge_re_funcs.py`, `test_conwy_scan.py`, `emu-harness/`,
-  `derive_portal_key.py`, `try_key_derivation.py` (see the RE notes).
+- Reverse-engineering tooling: `re/disas-conwy.sh`, `re/conwy_scan.py`,
+  `re/lounge_re_funcs.py`, `tests/test_conwy_scan.py`, `re/emu-harness/`,
+  `re/derive_portal_key.py`, `re/try_key_derivation.py` (see the RE notes).
 - `pure-lounge.service` — a hardened systemd unit for running the server (filled
   in for a Raspberry Pi); `pure-lounge.service.example` — the same with
   `<placeholders>` for any other system/user.
-- `hardware/` — device-side notes and artefacts:
-  [`HARDWARE-ROOT-NOTES.md`](hardware/HARDWARE-ROOT-NOTES.md) (root shell over
+- `re/hardware/` — device-side notes and artefacts:
+  [`HARDWARE-ROOT-NOTES.md`](re/hardware/HARDWARE-ROOT-NOTES.md) (root shell over
   USB-DFU, flash/partition layout, the hardware map), `bootlog_v7.txt` (the early
   boot log), `telnetd_image_v7.bin` (a flashable firmware image with `telnetd`
   enabled), `dnload.py` (a pyusb DFU flasher), and `build_telnet_image.sh` +
@@ -265,11 +265,11 @@ flashing, in [`hardware/HARDWARE-ROOT-NOTES.md`](hardware/HARDWARE-ROOT-NOTES.md
 
 - The radio's protocol, the hourly-wakeup/login quirks, what each endpoint does,
   the recovered credential key, and how to disassemble/emulate the firmware are
-  all in [`FIRMWARE-RE-NOTES.md`](FIRMWARE-RE-NOTES.md).
+  all in [`re/FIRMWARE-RE-NOTES.md`](re/FIRMWARE-RE-NOTES.md).
 - `pure_lounge_server.py --help` lists all options.
 - Getting a **root shell**, the flash/partition layout, the hardware map, and
   flashing a modified firmware over USB-DFU are in
-  [`hardware/HARDWARE-ROOT-NOTES.md`](hardware/HARDWARE-ROOT-NOTES.md).
+  [`re/hardware/HARDWARE-ROOT-NOTES.md`](re/hardware/HARDWARE-ROOT-NOTES.md).
 
 ## Credits
 
@@ -278,7 +278,7 @@ This repository is my own project —
 It now brings together:
 
 - **Jan Fuchs ([@Oposum01](https://github.com/Oposum01))** — the original traffic
-  capture (`Siesta-Flow-after-coldboot-play-lounge.pcap`), the `conwy.app.elf`
+  capture (`re/Siesta-Flow-after-coldboot-play-lounge.pcap`), the `re/conwy.app.elf`
   extraction, the first `X_Login`/playlist reverse engineering, and the first
   replacement server.
 - **David Johnson ([@dj1471](https://github.com/dj1471))** — the

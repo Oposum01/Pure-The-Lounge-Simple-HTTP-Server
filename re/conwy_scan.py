@@ -11,10 +11,11 @@ lookup without needing objdump:
     python3 conwy_scan.py find <substr>    # locate a rodata string + VA
 """
 
+import os
 import struct
 import sys
 
-ELF = "conwy.app.elf"
+ELF = os.path.join(os.path.dirname(os.path.abspath(__file__)), "conwy.app.elf")
 EM_METAG = 0x00AE
 
 

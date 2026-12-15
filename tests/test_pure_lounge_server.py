@@ -15,7 +15,7 @@ import unittest
 from http.client import HTTPConnection
 from urllib.parse import unquote
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import pure_lounge_server as pls
 
 CRED_PHASE_1 = (
