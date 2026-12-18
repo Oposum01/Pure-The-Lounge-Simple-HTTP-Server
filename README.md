@@ -1,8 +1,9 @@
 # Pure "The Lounge" — local replacement server
 
 A small, dependency-free Python server that stands in for Pure's retired
-"The Lounge" portal. It lets a Pure Siesta Flow (and similar Pure Wi-Fi radios
-like the Evoke) keep using internet radio — and the alarm-clock **"Lounge"**
+"The Lounge" portal. It lets a Pure Siesta Flow (and, in
+principle, similar Pure Wi-Fi radios like the Evoke — only the Siesta Flow is
+tested) keep using internet radio — and the alarm-clock **"Lounge"**
 source — from your own network, without contacting Pure or anyone else.
 
 Pure shut the portal down on **9 May 2023**, which left these Wi-Fi radios with
@@ -14,7 +15,8 @@ traffic to `radio.thelounge.com` / `p.flowlive.com` and reverse-engineered the
 protocol; this server replays it locally.
 
 The project has since grown well past the original stuck point (the login
-`pure:CredentialObject`): the login crypto is now solved and the firmware —
+`pure:CredentialObject`): the login credential crypto and the session-key login
+handshake are now solved, and the firmware —
 Imagination **META**, not the "nearly unknown architecture" it first looked
 like — has been disassembled, both thanks to
 **[@dj1471](https://github.com/dj1471)**'s fork that is merged in here; several
@@ -43,8 +45,11 @@ details.
 - **Clock sync** — the radio sets its time from the server (`GetTime`).
 - **Runs unattended** — one hardened `systemd` service, one log line per request.
 - **Optional: a root shell on the radio** — flashing the included
-  `re/hardware/telnetd_image_v7.bin` over USB-DFU enables `telnetd`, giving a `root`
-  shell on the device's (busybox) Linux. This is independent of the server — you
+  `re/hardware/telnetd_image_v7.bin` (a minimal telnet-only image) over USB-DFU
+  enables `telnetd`, giving a `root` shell on the device's (busybox) Linux. The
+  current **v10** image — telnet plus updated WLAN firmware/wpa and over-the-air
+  flashing — is built by `re/hardware/build_dfu.sh` (its `.bin`/`.dfu` are kept
+  local). This is independent of the server — you
   do **not** need it to use "The Lounge" — but it is handy for tinkering, and as
   a foothold on the device it opens up further possibilities we may build on in
   the future (on-device tweaks, reading stored settings, mapping the
@@ -256,12 +261,12 @@ flashing, in [`re/hardware/HARDWARE-ROOT-NOTES.md`](re/hardware/HARDWARE-ROOT-NO
 
 | | |
 |---|---|
-| Firmware | **v5.1a** (`conwy` `2.53.1.65.005`), Pure's last V5.1 (Dec 2021) — the base of the telnet image in `re/hardware/` |
+| Firmware | **v5.1a** (`conwy` `2.53.1.65.005`), Pure's last V5.1 (Dec 2021) — the base of the telnet/OTA images in `re/hardware/` |
 | SoC / CPU | Frontier Silicon **Chorus 2**, Imagination **META** 1.2 @ 133.9 MHz |
 | OS | Linux 2.4.34.5, busybox 1.2.1, uClibc 0.9.28, GStreamer 0.10 |
 | RAM | 28 MB |
 | Flash | **AT45DB321x** SPI DataFlash; read-only SquashFS root (kernel `squashfs 3.1` driver) |
-| Wi-Fi | Marvell 88W8686 (SDIO) |
+| Wi-Fi | Marvell 88W8686 (GSPI — firmware `gspi8686.bin` + `helper_gspi.bin`) |
 | Display | `/dev/alpha_lcd` over SPI |
 | Buttons | GPIO (`/dev/c2_gpio4..8`), read by `conwy` — not the Linux input subsystem |
 | Serial | two 16550A UARTs in-kernel (`ttyS0`/`ttyS1`); no populated header |
@@ -286,9 +291,12 @@ flashing, in [`re/hardware/HARDWARE-ROOT-NOTES.md`](re/hardware/HARDWARE-ROOT-NO
 - `re/hardware/` — device-side notes and artefacts:
   [`HARDWARE-ROOT-NOTES.md`](re/hardware/HARDWARE-ROOT-NOTES.md) (root shell over
   USB-DFU, flash/partition layout, the hardware map), `bootlog_v7.txt` (the early
-  boot log), `telnetd_image_v7.bin` (a flashable firmware image with `telnetd`
-  enabled), `dnload.py` (a pyusb DFU flasher), and `build_telnet_image.sh` +
-  `assemble.py` (rebuild the image from your own dump).
+  boot log), `telnetd_image_v7.bin` (a minimal flashable image with just
+  `telnetd` enabled), `dnload.py` (a pyusb DFU flasher), `build_telnet_image.sh` +
+  `assemble.py` (rebuild that image from your own dump), and `build_dfu.sh` +
+  `build_wlan_image.sh` (build the current **v10** image: telnet + WLAN firmware
+  9.70.10 + wpa_supplicant 0.5.11 with KRACK/EAPOL fixes + an OTA-flashable
+  `.dfu`; the `.bin`/`.dfu` are full-flash material, git-ignored wherever you build them, so keep them out of the repo).
 
 ## Further reading
 
@@ -313,7 +321,9 @@ It now brings together:
 - **David Johnson ([@dj1471](https://github.com/dj1471))** — the
   [`Pure-The-Lounge-Simple-HTTP-Server` fork](https://github.com/dj1471/Pure-The-Lounge-Simple-HTTP-Server)
   merged in here: cracking the login credential crypto by emulating the META
-  firmware, correcting the CPU architecture (META, not VideoCore), and the
+  firmware, getting the session-key login handshake working (the post-registration
+  session login, `_credential_session_key`, `Set-Cookie`), correcting the CPU
+  architecture (META, not VideoCore), and the
   `pure_lounge_server.py` rewrite (`lounge_crypto.py`, the RE notes and tooling).
 - **"FW Hacking"** — https://fwhacking.blogspot.com/search/label/siesta%20flow —
   Siesta Flow / Aluratek firmware, DFU and telnet groundwork.
