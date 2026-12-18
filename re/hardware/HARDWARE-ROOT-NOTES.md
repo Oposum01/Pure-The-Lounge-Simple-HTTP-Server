@@ -210,6 +210,29 @@ Key facts it revealed: 28 MB RAM; flash is an **AT45DB321x** SPI DataFlash; the
 kernel's own `squashfs: version 3.1 (2006/08/19)` driver (the reason a repack
 needs mksquashfs 3.0); and the two 16550A UARTs.
 
+## WLAN power-save — leave it off
+
+The Marvell Libertas 8686 driver supports WLAN power-save (`iwconfig eth0 power
+on`; the card sleeps between beacons), which is tempting as a power saver — but
+**leave it off**, which is the stock boot default. Nothing in stock userspace
+touches it: `/bin/wifi_setup.sh` only does `insmod` + `iwpriv setregioncode` +
+`wpa_supplicant`, and conwy has no power-management (`SIOCSIWPOWER`) code, so a
+single explicit `iwconfig … power on` line would stick — but you don't want it to.
+
+With power-save on, an otherwise-idle radio repeatedly **disassociated and
+reassociated** (~5 s gaps) over a quiet period, with a high `Tx excessive
+retries` count, even though the signal was strong (~−59 dBm, SNR ~38 dB). That is
+the classic interaction between power-save wake races and the AP's inactivity
+timer (hostapd `ap_max_inactivity`, default 300 s): the station dozes, the AP
+deauthenticates the "inactive" station, and it has to reassociate on wake.
+Turning power-save back off (`iwconfig eth0 power off` → `Power Management:off`)
+stops the reassociations.
+
+So the v10 image deliberately does **not** enable power-save. If you want it
+anyway, raise the AP's `ap_max_inactivity` to match (and still expect the brief
+reassociations); to make it persistent you would append the `iwconfig` line to
+`/bin/wifi_setup.sh` in the build and reflash.
+
 ## Tooling notes
 The on‑device busybox is minimal: it has `cat`, `ls`, `cp`, `mount`, `ping`,
 `nslookup`, `udhcpc`, but **no** `dd`/`nc`/`wget`/`tftp`/`od`/`grep`/`sed`/

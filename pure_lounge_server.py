@@ -415,6 +415,55 @@ def _esc(text: str) -> str:
     return xml_escape(text)
 
 
+_UPGRADE_FIELDS = (
+    ("InternalBuild", "internal_build"),
+    ("BuildNumber", "build_number"),
+    ("UserVersion", "user_version"),
+    ("Level", "level"),
+    ("Url", "url"),
+    ("Description", "description"),
+)
+
+
+def _software_upgrade_entry(entry: dict[str, str]) -> str:
+    """One self-closing ``<SoftwareUpgrade .../>`` with the six fields as
+    ATTRIBUTES, XML-escaped.
+
+    conwy's upgrade handler (head 0x100b70d8) feeds the element's decoded text
+    to an ATTRIBUTE sub-parser (0x1005cbf8): the six recognised fields have to
+    be *attributes* of ``<SoftwareUpgrade/>``, NOT child elements. With child
+    elements the sub-parser returns NULL, the recognised-field count never
+    reaches the required 6, the decision at 0x100b8834 is never called and the
+    offer oracle (0x101b0aa0) stays empty -- which is why every earlier
+    child-element form was silently rejected. Proven in the qemu-meta emulator
+    against a live conwy memory snapshot (attribute form -> oracle 0->1,
+    child-element form -> stays 0) and confirmed live on the radio.
+
+    The handler runs the text through an entity decoder (0x10119eb8) before
+    re-parsing, so the whole element is XML-escaped (``<``->``&lt;`` ...); the
+    attribute quotes stay literal, which is exactly what the decoder yields.
+    Values default to empty for any missing key.
+    """
+    attrs = " ".join(f'{tag}="{entry.get(key, "")}"' for tag, key in _UPGRADE_FIELDS)
+    return _esc(f"<SoftwareUpgrade {attrs}/>")
+
+
+def software_upgrades(entry: dict[str, str] | None) -> str:
+    """``<pure:SoftwareUpgrades>`` body for X_GetInfo / X_GetSoftwareUpgradeList.
+
+    ``None`` -> the self-closing ``<pure:SoftwareUpgrades />`` that means "no
+    update" (the safe default). A dict -> a populated list advertising one
+    upgrade, with the fields as ATTRIBUTES (see _software_upgrade_entry); this
+    form makes the firmware's offer oracle fire. Off unless --advertise-upgrade.
+    """
+    if not entry:
+        return "<pure:SoftwareUpgrades />"
+    return (
+        f"<pure:SoftwareUpgrades>{_software_upgrade_entry(entry)}"
+        "</pure:SoftwareUpgrades>"
+    )
+
+
 def _lounge_time(tz_name: str | None = None) -> str:
     """Current time formatted as the portal's ``DD/MM/YYYY HH:MM:SS±HH:MM``.
 
@@ -557,6 +606,14 @@ class Lounge:
     # key). The register reply rotates LOUNGE_KEY, the device MAC, these and
     # "50501212" until one verifies.
     extra_register_keys: tuple[bytes, ...] = ()
+    # Optional firmware upgrade to advertise (None = none, the safe default).
+    # A dict with the _UPGRADE_FIELDS keys; set via --advertise-upgrade. Emitted
+    # as ATTRIBUTES of <SoftwareUpgrade/> (see _software_upgrade_entry).
+    software_upgrade: dict[str, str] | None = None
+    # Firmware image bytes served at the advertised Url when the radio accepts
+    # the offer (--upgrade-image). None -> the download 404s (offer shown,
+    # nothing to flash). Served at the path component of software_upgrade["url"].
+    software_upgrade_image: bytes | None = None
     # Firmware versions already reported by the radio, so the "recognised radio"
     # log line is emitted once per build rather than on every register retry.
     _device_versions: set[str] = field(default_factory=set)
@@ -761,6 +818,8 @@ class PureHandler(BaseHTTPRequestHandler):
         ctype: str = "text/plain; charset=utf-8",
         extra: dict[str, str] | None = None,
         no_cache: bool = False,
+        log_body: bool = True,
+        close_conn: bool = False,
     ) -> None:
         """Write a complete HTTP response.
 
@@ -788,7 +847,16 @@ class PureHandler(BaseHTTPRequestHandler):
             self._status_code = status
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
-            self.send_header("Connection", "keep-alive")
+            # Small XML replies: libneon needs explicit keep-alive or it retries.
+            # A large binary download is the opposite: conwy's downloader reads
+            # until the connection closes (EOF), so keep-alive makes it wait for
+            # more data, time out and re-download in a loop. close_conn sends
+            # Connection: close and actually closes the socket after the body.
+            if close_conn:
+                self.send_header("Connection", "close")
+                self.close_connection = True
+            else:
+                self.send_header("Connection", "keep-alive")
             if no_cache:
                 self.send_header("Cache-Control", "no-cache")
                 self.send_header("Pragma", "no-cache")
@@ -818,12 +886,17 @@ class PureHandler(BaseHTTPRequestHandler):
                     status,
                     raw_headers.decode("latin1"),
                 )
-                log.debug(
-                    "response %d body (%d bytes):\n%s",
-                    status,
-                    len(body),
-                    body.decode("utf-8", "replace"),
-                )
+                if log_body:
+                    log.debug(
+                        "response %d body (%d bytes):\n%s",
+                        status,
+                        len(body),
+                        body.decode("utf-8", "replace"),
+                    )
+                else:
+                    log.debug(
+                        "response %d body (%d bytes, binary)", status, len(body)
+                    )
         except (ConnectionResetError, BrokenPipeError):
             # The radio hung up before we finished replying; nothing to do.
             self.close_connection = True
@@ -979,6 +1052,40 @@ class PureHandler(BaseHTTPRequestHandler):
             return
         if method in ("GET", "HEAD") and path.endswith(".asx"):
             self._send(200, self.lounge.asx(), "video/x-ms-asf")
+            return
+
+        # Firmware image download: when an upgrade is advertised and an image is
+        # configured, serve it at the path component of the advertised Url. This
+        # is what the radio GETs after accepting the on-screen offer; it then
+        # CRC-checks the .dfu in /tmpramfs/dfuimage and flashes it.
+        up = self.lounge.software_upgrade
+        if (
+            method in ("GET", "HEAD")
+            and up
+            and self.lounge.software_upgrade_image is not None
+            and path == urlparse(up.get("url", "")).path
+            and path
+        ):
+            data = self.lounge.software_upgrade_image
+            log.warning(
+                "SERVING firmware image (%d bytes) to %s for %s -- the radio will "
+                "flash this if it passes the CRC check",
+                len(data),
+                self.client_address[0],
+                path,
+            )
+            # The default 30 s socket timeout (setup()) is far too short for a
+            # ~3.9 MB image to a slow radio (<100 KB/s): if the write times out
+            # mid-body the server closes early, the radio sees fewer than
+            # Content-Length bytes (download truncates at ~3 MB) and conwy
+            # re-downloads from scratch forever. Give the big send a generous
+            # timeout, and close the connection so the client detects EOF.
+            with contextlib.suppress(OSError):
+                self.connection.settimeout(600)
+            self._send(
+                200, data, "application/octet-stream",
+                log_body=False, close_conn=True,
+            )
             return
 
         # Retired advert/editorial/account/media URLs: answer blank rather than
@@ -1360,7 +1467,8 @@ class PureHandler(BaseHTTPRequestHandler):
                     (
                         f"<pure:CurrentTime>{_esc(now)}</pure:CurrentTime>"
                         "<pure:UserInfo>&lt;RegRadioCount&gt;1&lt;/RegRadioCount&gt;"
-                        "</pure:UserInfo><pure:SoftwareUpgrades />"
+                        "</pure:UserInfo>"
+                        f"{software_upgrades(self.lounge.software_upgrade)}"
                         f"<pure:ConfigData>{config}</pure:ConfigData>"
                     ),
                 ),
@@ -1408,7 +1516,8 @@ class PureHandler(BaseHTTPRequestHandler):
             # BuildNumber / Version / Url) is present, so we advertise none.
             # There is no separate update host in the firmware — it all goes
             # through this portal call and X_GetInfo's <SoftwareUpgrades/>.
-            self._xml(soap(action))
+            sw = self.lounge.software_upgrade
+            self._xml(soap(action, software_upgrades(sw) if sw else ""))
             return
 
         if action in ("X_Status", "X_GetAppletPrefs"):
@@ -1855,6 +1964,38 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "Use to probe a specific radio's NVS-loaded key, e.g. "
         "--register-key mac_0021E887D63D.",
     )
+    parser.add_argument(
+        "--advertise-upgrade",
+        action="store_true",
+        help="Advertise a firmware upgrade in X_GetInfo/X_GetSoftwareUpgradeList. "
+        "The fields are sent as attributes of <SoftwareUpgrade/>, the form proven "
+        "to make the radio's offer oracle fire. No real image is served unless you "
+        "point --upgrade-url at one (empty = offer shown, nothing downloaded). "
+        "After a SUCCESSFUL flash, restart WITHOUT this flag: a flash does not "
+        "change the version the radio reports, so it keeps seeing the offer and "
+        "can re-flash in a loop. Off by default.",
+    )
+    parser.add_argument(
+        "--upgrade-build",
+        metavar="VER",
+        default="2.53.1.66.0.0.005",
+        help="Version to advertise when --advertise-upgrade is set "
+        "(default: %(default)s, one build above the shipped 2.53.1.65).",
+    )
+    parser.add_argument(
+        "--upgrade-url",
+        metavar="URL",
+        default="",
+        help="Url offered for the advertised upgrade (left empty = no real image).",
+    )
+    parser.add_argument(
+        "--upgrade-image",
+        metavar="PATH",
+        default="",
+        help="Path to a firmware .dfu to serve at --upgrade-url's path when the "
+        "radio accepts the offer. WARNING: the radio will FLASH this (CRC-checked, "
+        "unsigned). Omit to only show the offer (download 404s, nothing flashed).",
+    )
     return parser.parse_args(argv)
 
 
@@ -1906,6 +2047,47 @@ def main(argv: list[str] | None = None) -> int:
                 "no alarm streams found in %s; falling back to --alarm-url",
                 args.alarms_dir,
             )
+    upgrade: dict[str, str] | None = None
+    upgrade_image: bytes | None = None
+    if args.advertise_upgrade:
+        upgrade = {
+            "internal_build": args.upgrade_build,
+            "build_number": args.upgrade_build,
+            "user_version": args.upgrade_build,
+            "level": "1",
+            "url": args.upgrade_url,
+            "description": "Firmware update",
+        }
+        log.warning(
+            "ADVERTISING firmware upgrade %s (url=%s) as <SoftwareUpgrade/> "
+            "attributes -- the form proven to make the radio show an update offer. "
+            "After a SUCCESSFUL flash, stop and restart WITHOUT --advertise-upgrade: "
+            "a flash does not change the reported version, so the radio keeps seeing "
+            "this offer and can re-flash in a loop.",
+            args.upgrade_build,
+            args.upgrade_url or "(none)",
+        )
+        if args.upgrade_image:
+            try:
+                with open(args.upgrade_image, "rb") as fh:
+                    upgrade_image = fh.read()
+            except OSError as exc:
+                log.error("cannot read --upgrade-image %s: %s", args.upgrade_image, exc)
+                return 1
+            img_path = urlparse(args.upgrade_url).path
+            if not img_path:
+                log.error(
+                    "--upgrade-image needs --upgrade-url to carry a path "
+                    "(e.g. http://host/firmware/update.dfu)"
+                )
+                return 1
+            log.warning(
+                "WILL SERVE firmware image %s (%d bytes) at %s -- the radio FLASHES "
+                "this on accept (CRC-checked, unsigned). Recovery: USB-DFU.",
+                args.upgrade_image,
+                len(upgrade_image),
+                img_path,
+            )
     lounge = Lounge(
         radio_url=args.radio_url,
         stream_name=args.stream_name,
@@ -1914,6 +2096,8 @@ def main(argv: list[str] | None = None) -> int:
         alarm_stations=alarm_stations,
         alarm_name=args.alarm_name,
         extra_register_keys=tuple(k.encode("utf-8") for k in args.register_keys),
+        software_upgrade=upgrade,
+        software_upgrade_image=upgrade_image,
     )
     if not stations and not args.radio_url.strip():
         log.info("no stations and no --radio-url set: Browse/playlists will be empty")
