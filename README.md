@@ -93,9 +93,13 @@ radio never learns about them:
   accepted with **any** code — it cannot be validated locally and the server
   never contacts connect.pure.com — so a clean, never-registered radio can
   complete registration against the local server.
-- **Firmware updates** — the server always reports "no update available", so the
-  radio never downloads one (the firmware is unsigned, so the safe stance is to
-  never offer an image at all).
+- **Firmware updates** — by default the server reports "no update available", so
+  the radio never downloads one. It *can* advertise and serve a real over-the-air
+  update with `--advertise-upgrade` / `--upgrade-image`: the on-device offer, the
+  download and the flash then work end-to-end from this server alone — no USB, no
+  patched firmware. Off by default on purpose: the firmware is unsigned, so whatever
+  you point `--upgrade-image` at is flashed unchecked. Enable it only to serve an
+  image you built and trust; recovery from a bad flash is USB-DFU.
 
 This is not primarily about "telemetry": the radio's outbound traffic is login,
 account/user info, browsing, and fetching adverts/art. The point is to make the

@@ -37,11 +37,6 @@ re/emu-harness/conwy001.elf
 re/emu-harness/conwy001.dis
 re/emu-harness/.conwy001_metag.elf
 
-# Firmware blobs held out of the public repo (contain/are full-flash material);
-# kept locally in re/hardware/force-offer-patch/ and in ~/pure-siesta-backup/.
-re/hardware/force-offer-patch/conwy.app.elf
-re/hardware/force-offer-patch/telnetd_image_v9_force.bin
-
 # conwy decompilation: tool checkout + generated C/ASM (run re/decompile-conwy.sh).
 # The decompiled sources are NOT committed (derived from Pure's proprietary firmware).
 re/unlace/
