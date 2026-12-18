@@ -43,8 +43,11 @@ details.
 - **Clock sync** — the radio sets its time from the server (`GetTime`).
 - **Runs unattended** — one hardened `systemd` service, one log line per request.
 - **Optional: a root shell on the radio** — flashing the included
-  `re/hardware/telnetd_image_v7.bin` over USB-DFU enables `telnetd`, giving a `root`
-  shell on the device's (busybox) Linux. This is independent of the server — you
+  `re/hardware/telnetd_image_v7.bin` (a minimal telnet-only image) over USB-DFU
+  enables `telnetd`, giving a `root` shell on the device's (busybox) Linux. The
+  current **v10** image — telnet plus updated WLAN firmware/wpa and over-the-air
+  flashing — is built by `re/hardware/build_dfu.sh` (its `.bin`/`.dfu` are kept
+  local). This is independent of the server — you
   do **not** need it to use "The Lounge" — but it is handy for tinkering, and as
   a foothold on the device it opens up further possibilities we may build on in
   the future (on-device tweaks, reading stored settings, mapping the
@@ -256,7 +259,7 @@ flashing, in [`re/hardware/HARDWARE-ROOT-NOTES.md`](re/hardware/HARDWARE-ROOT-NO
 
 | | |
 |---|---|
-| Firmware | **v5.1a** (`conwy` `2.53.1.65.005`), Pure's last V5.1 (Dec 2021) — the base of the telnet image in `re/hardware/` |
+| Firmware | **v5.1a** (`conwy` `2.53.1.65.005`), Pure's last V5.1 (Dec 2021) — the base of the telnet/OTA images in `re/hardware/` |
 | SoC / CPU | Frontier Silicon **Chorus 2**, Imagination **META** 1.2 @ 133.9 MHz |
 | OS | Linux 2.4.34.5, busybox 1.2.1, uClibc 0.9.28, GStreamer 0.10 |
 | RAM | 28 MB |
@@ -286,9 +289,12 @@ flashing, in [`re/hardware/HARDWARE-ROOT-NOTES.md`](re/hardware/HARDWARE-ROOT-NO
 - `re/hardware/` — device-side notes and artefacts:
   [`HARDWARE-ROOT-NOTES.md`](re/hardware/HARDWARE-ROOT-NOTES.md) (root shell over
   USB-DFU, flash/partition layout, the hardware map), `bootlog_v7.txt` (the early
-  boot log), `telnetd_image_v7.bin` (a flashable firmware image with `telnetd`
-  enabled), `dnload.py` (a pyusb DFU flasher), and `build_telnet_image.sh` +
-  `assemble.py` (rebuild the image from your own dump).
+  boot log), `telnetd_image_v7.bin` (a minimal flashable image with just
+  `telnetd` enabled), `dnload.py` (a pyusb DFU flasher), `build_telnet_image.sh` +
+  `assemble.py` (rebuild that image from your own dump), and `build_dfu.sh` +
+  `build_wlan_image.sh` (build the current **v10** image: telnet + WLAN firmware
+  9.70.10 + wpa_supplicant 0.5.11 with KRACK/EAPOL fixes + an OTA-flashable
+  `.dfu`; the `.bin`/`.dfu` are full-flash material, kept local and git-ignored).
 
 ## Further reading
 
