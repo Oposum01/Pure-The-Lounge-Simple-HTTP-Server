@@ -44,6 +44,9 @@ re/conwy.app.elf.unlace/
 re/decompiled/
 
 # build_dfu.sh / build_wlan_image.sh outputs (full-flash material; never commit)
-re/hardware/telnetd_image_v10_wlan.bin
-re/hardware/*.dfu
-re/hardware/gspi8686_v9.bin
+# Full-flash build outputs of build_dfu.sh / build_wlan_image.sh. No leading
+# path, so they are ignored WHEREVER you build (the scripts default output to the
+# cwd, which is the repo root when you run `bash re/hardware/build_dfu.sh`).
+telnetd_image_v10_wlan.bin
+*.dfu
+gspi8686_v9.bin
