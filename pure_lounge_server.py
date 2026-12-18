@@ -1971,7 +1971,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "The fields are sent as attributes of <SoftwareUpgrade/>, the form proven "
         "to make the radio's offer oracle fire. No real image is served unless you "
         "point --upgrade-url at one (empty = offer shown, nothing downloaded). "
-        "Off by default.",
+        "After a SUCCESSFUL flash, restart WITHOUT this flag: a flash does not "
+        "change the version the radio reports, so it keeps seeing the offer and "
+        "can re-flash in a loop. Off by default.",
     )
     parser.add_argument(
         "--upgrade-build",
@@ -2058,7 +2060,10 @@ def main(argv: list[str] | None = None) -> int:
         }
         log.warning(
             "ADVERTISING firmware upgrade %s (url=%s) as <SoftwareUpgrade/> "
-            "attributes -- the form proven to make the radio show an update offer",
+            "attributes -- the form proven to make the radio show an update offer. "
+            "After a SUCCESSFUL flash, stop and restart WITHOUT --advertise-upgrade: "
+            "a flash does not change the reported version, so the radio keeps seeing "
+            "this offer and can re-flash in a loop.",
             args.upgrade_build,
             args.upgrade_url or "(none)",
         )

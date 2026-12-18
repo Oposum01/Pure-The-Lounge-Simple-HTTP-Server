@@ -100,6 +100,11 @@ radio never learns about them:
   patched firmware. Off by default on purpose: the firmware is unsigned, so whatever
   you point `--upgrade-image` at is flashed unchecked. Enable it only to serve an
   image you built and trust; recovery from a bad flash is USB-DFU.
+  **After a successful flash, stop the server and restart it *without*
+  `--advertise-upgrade`.** A flash does not change the version the radio reports
+  (the version lives in the device's identity store, not in the flashed image),
+  so a server that keeps advertising a newer build keeps showing the offer —
+  and the radio can download and re-flash it in a loop.
 
 This is not primarily about "telemetry": the radio's outbound traffic is login,
 account/user info, browsing, and fetching adverts/art. The point is to make the
