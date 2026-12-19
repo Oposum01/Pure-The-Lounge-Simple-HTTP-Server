@@ -103,12 +103,12 @@ radio never learns about them:
   download and the flash then work end-to-end from this server alone — no USB, no
   patched firmware. Off by default on purpose: the firmware is unsigned, so whatever
   you point `--upgrade-image` at is flashed unchecked. Enable it only to serve an
-  image you built and trust; recovery from a bad flash is USB-DFU.
-  **After a successful flash, stop the server and restart it *without*
-  `--advertise-upgrade`.** A flash does not change the version the radio reports
-  (the version lives in the device's identity store, not in the flashed image),
-  so a server that keeps advertising a newer build keeps showing the offer —
-  and the radio can download and re-flash it in a loop.
+  image you built and trust; recovery from a bad flash is USB-DFU. A flash does
+  not change the version the radio reports (it lives in the device's identity
+  store, not the image), so to avoid re-offering the same build in a loop the
+  server **remembers a radio once it has pulled the image in full** (a hash of
+  its MAC, in `--upgrade-state-file`) and withholds the offer from it afterwards
+  — you can leave `--advertise-upgrade` on; use `--readvertise` to offer again.
 
 This is not primarily about "telemetry": the radio's outbound traffic is login,
 account/user info, browsing, and fetching adverts/art. The point is to make the
@@ -277,11 +277,15 @@ unsigned, so whatever you serve is flashed unchecked).
    *Settings → check for upgrade*. Accept it; the radio downloads the image, shows
    *"Installation in progress — do not turn off your radio"*, flashes and reboots
    into the new firmware.
-4. **After a successful flash, stop the server and restart it *without*
-   `--advertise-upgrade`.** A flash does not change the version the radio reports
-   (it lives in the device's identity store, not the image), so a server that
-   keeps advertising keeps showing the offer — and the radio can re-download and
-   re-flash in a loop.
+4. **You can leave the server running.** A flash does not change the version the
+   radio reports (it lives in the device's identity store, not the image), so to
+   avoid re-offering the same build in a loop the server remembers each radio once
+   it has pulled the image in full — it stores a hash of the radio's MAC in
+   `--upgrade-state-file` (default `pure_lounge_upgrades.json`; never the raw MAC)
+   and withholds the offer from that radio afterwards, across restarts too. To
+   deliberately re-flash the same build, pass `--readvertise` (or clear the state
+   file). Advertising a higher `--upgrade-build`, or a new image, re-offers
+   automatically.
 
 Recovery from a bad flash is USB-DFU
 ([`re/hardware/HARDWARE-ROOT-NOTES.md`](re/hardware/HARDWARE-ROOT-NOTES.md)); NVS

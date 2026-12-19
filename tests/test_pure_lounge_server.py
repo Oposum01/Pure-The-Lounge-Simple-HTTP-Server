@@ -12,6 +12,7 @@ import hmac
 import os
 import re
 import sys
+import tempfile
 import threading
 import unittest
 from http.client import HTTPConnection
@@ -1008,6 +1009,93 @@ class MultiStationTests(unittest.TestCase):
         )
         self.assertIn('id="lounge"', meta2)
         self.assertIn('parentID="0"', meta2)
+
+
+class UpgradeLedgerTests(unittest.TestCase):
+    """The OTA ledger: a radio that has pulled the advertised image in full is
+    not offered that build again (so no re-flash loop, no manual restart)."""
+
+    BUILD = "2.53.1.66.0.0.005"
+
+    def _lounge(self, state_file=None, readvertise=False, build=None):
+        return pls.Lounge(
+            radio_url="http://x/live.mp3",
+            software_upgrade={
+                "internal_build": build or self.BUILD,
+                "build_number": build or self.BUILD,
+                "user_version": build or self.BUILD,
+                "level": "1",
+                "url": "http://radio.thelounge.com/fw/u.dfu",
+                "description": "Firmware update",
+            },
+            upgrade_state_file=state_file,
+            readvertise=readvertise,
+        )
+
+    def test_offered_until_download_then_withheld(self):
+        lg = self._lounge()
+        ip = "192.168.0.50"
+        lg.remember_mac(ip, "0021E887D63D")
+        self.assertFalse(lg.upgrade_suppressed(ip))  # before the download
+        lg.mark_upgraded(ip)
+        self.assertTrue(lg.upgrade_suppressed(ip))  # after a full download
+
+    def test_other_radio_still_offered(self):
+        lg = self._lounge()
+        lg.remember_mac("10.0.0.1", "AAAAAAAAAAAA")
+        lg.mark_upgraded("10.0.0.1")
+        lg.remember_mac("10.0.0.2", "BBBBBBBBBBBB")
+        self.assertTrue(lg.upgrade_suppressed("10.0.0.1"))
+        self.assertFalse(lg.upgrade_suppressed("10.0.0.2"))
+
+    def test_new_build_re_offers(self):
+        lg = self._lounge()
+        lg.remember_mac("1.1.1.1", "0021E887D63D")
+        lg.mark_upgraded("1.1.1.1")
+        self.assertTrue(lg.upgrade_suppressed("1.1.1.1"))
+        # Bumping the advertised build changes the (MAC, build) key -> offered.
+        lg.software_upgrade = {
+            **lg.software_upgrade,
+            "internal_build": "2.53.1.67.0.0.005",
+        }
+        self.assertFalse(lg.upgrade_suppressed("1.1.1.1"))
+
+    def test_readvertise_always_offers(self):
+        lg = self._lounge(readvertise=True)
+        lg.remember_mac("1.1.1.1", "0021E887D63D")
+        lg.mark_upgraded("1.1.1.1")
+        self.assertFalse(lg.upgrade_suppressed("1.1.1.1"))
+
+    def test_unknown_ip_is_offered(self):
+        self.assertFalse(self._lounge().upgrade_suppressed("9.9.9.9"))
+
+    def test_no_mac_tracking_when_upgrade_off(self):
+        lg = pls.Lounge(radio_url="http://x/live.mp3")  # no software_upgrade
+        lg.remember_mac("1.1.1.1", "0021E887D63D")
+        with lg._lock:
+            self.assertEqual(lg._ip_mac, {})
+
+    def test_persists_across_restart_without_raw_mac(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "ledger.json")
+            lg = self._lounge(state_file=path)
+            lg.remember_mac("1.1.1.1", "0021E887D63D")
+            lg.mark_upgraded("1.1.1.1")
+            self.assertTrue(os.path.exists(path))
+            # The raw MAC is never written, only a hash.
+            with open(path, encoding="utf-8") as fh:
+                self.assertNotIn("0021E887D63D", fh.read())
+            # A fresh server loads the ledger and still withholds the offer.
+            lg2 = self._lounge(state_file=path)
+            lg2.load_upgraded()
+            lg2.remember_mac("1.1.1.1", "0021E887D63D")
+            self.assertTrue(lg2.upgrade_suppressed("1.1.1.1"))
+
+    def test_normalize_mac(self):
+        self.assertEqual(pls._normalize_mac("00:21:E8:87:d6:3d"), "0021E887D63D")
+        self.assertEqual(pls._normalize_mac(b"0021e887d63d"), "0021E887D63D")
+        self.assertIsNone(pls._normalize_mac("nope"))
+        self.assertIsNone(pls._normalize_mac(None))
 
 
 if __name__ == "__main__":
