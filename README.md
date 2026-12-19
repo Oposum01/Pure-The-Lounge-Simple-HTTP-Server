@@ -45,7 +45,7 @@ details.
 - **Optional: a root shell on the radio** — flashing a modified firmware image
   enables `telnetd`, giving a `root` shell on the device's (busybox) Linux. You
   can deliver that image either over **USB-DFU**, or **over-the-air from this
-  server** (`--advertise-upgrade`, see *Firmware updates* above — no USB, no cable
+  server** (`--advertise-upgrade`, see *Firmware updates over the air (OTA)* below — no USB, no cable
   needed). The current **v10** image adds updated WLAN firmware, a patched
   `wpa_supplicant` (KRACK/EAPOL fixes) and OTA flashing; build it with
   `re/hardware/build_dfu.sh`. For a quick shell without a toolchain the repo also
@@ -244,6 +244,49 @@ uses `<placeholders>`. Nothing is hard-coded in the server itself —
 does. After changing stations or the server: `sudo systemctl restart
 pure-lounge.service`.
 
+### Firmware updates over the air (OTA)
+
+The server can push a firmware image to the radio over Wi-Fi — the path Pure's
+portal used — so you can flash a modified image **without USB-DFU**. Off by
+default; enable it only to serve an image you built and trust (the firmware is
+unsigned, so whatever you serve is flashed unchecked).
+
+1. **Get a `.dfu` image.** Build the v10 image with
+   [`re/hardware/build_dfu.sh`](re/hardware/build_dfu.sh); it outputs a proper
+   `.dfu` (raw flash image + the 16-byte DFU suffix). A plain `.bin` needs that
+   suffix appended first — see
+   [`re/hardware/HARDWARE-ROOT-NOTES.md`](re/hardware/HARDWARE-ROOT-NOTES.md).
+2. **Run the server with the upgrade advertised:**
+   ```bash
+   sudo python3 pure_lounge_server.py --stations-dir ./stations \
+       --advertise-upgrade \
+       --upgrade-url http://radio.thelounge.com/firmware/update.dfu \
+       --upgrade-image /path/to/telnetd_image_v10_wlan.dfu
+   ```
+   - `--upgrade-image` is the file **on disk** — its name and location are yours
+     to choose; give the real path.
+   - `--upgrade-url` is the URL the radio is told to fetch. Its **host** must be a
+     Pure hostname you already redirect to this server (e.g.
+     `radio.thelounge.com`, see *Requirements*); its **path**
+     (`/firmware/update.dfu` here) is just where the server serves the image —
+     pick any path, it need not match the file name on disk.
+   - `--upgrade-build` (default `2.53.1.66.0.0.005`, one above the shipped
+     `2.53.1.65`) is the version advertised so the radio treats the offer as
+     newer.
+3. **On the radio:** the offer appears on its own (the radio polls) or via
+   *Settings → check for upgrade*. Accept it; the radio downloads the image, shows
+   *"Installation in progress — do not turn off your radio"*, flashes and reboots
+   into the new firmware.
+4. **After a successful flash, stop the server and restart it *without*
+   `--advertise-upgrade`.** A flash does not change the version the radio reports
+   (it lives in the device's identity store, not the image), so a server that
+   keeps advertising keeps showing the offer — and the radio can re-download and
+   re-flash in a loop.
+
+Recovery from a bad flash is USB-DFU
+([`re/hardware/HARDWARE-ROOT-NOTES.md`](re/hardware/HARDWARE-ROOT-NOTES.md)); NVS
+(your Wi-Fi/settings) is never touched by a flash.
+
 ## Limitations
 
 - It does not need to verify the radio's credential — but it **does** craft
@@ -264,7 +307,7 @@ flashing, in [`re/hardware/HARDWARE-ROOT-NOTES.md`](re/hardware/HARDWARE-ROOT-NO
 | SoC / CPU | Frontier Silicon **Chorus 2**, Imagination **META** 1.2 @ 133.9 MHz |
 | OS | Linux 2.4.34.5, busybox 1.2.1, uClibc 0.9.28, GStreamer 0.10 |
 | RAM | 28 MB |
-| Flash | **AT45DB321x** SPI DataFlash; read-only SquashFS root (kernel `squashfs 3.1` driver) |
+| Flash | **AT45DB321x** SPI DataFlash, **32 Mbit** (`0x420000` = 4,325,376 B, 528-byte pages); read-only SquashFS root (kernel `squashfs 3.1` driver) |
 | Wi-Fi | Marvell 88W8686 (GSPI — firmware `gspi8686.bin` + `helper_gspi.bin`) |
 | Display | `/dev/alpha_lcd` over SPI |
 | Buttons | GPIO (`/dev/c2_gpio4..8`), read by `conwy` — not the Linux input subsystem |

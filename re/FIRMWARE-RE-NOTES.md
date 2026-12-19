@@ -232,7 +232,7 @@ entry — its `InternalBuild`/`BuildNumber`/`Version`/`Url` and the rest must be
 lands in `/tmpramfs/dfuimage` as a CRC32-checked `.dfu`. The firmware is **not
 cryptographically signed** (every partition-table entry's signature word is
 `0x00000000`; modified images boot — see
-[`re/hardware/HARDWARE-ROOT-NOTES.md`](re/hardware/HARDWARE-ROOT-NOTES.md)).
+[`re/hardware/HARDWARE-ROOT-NOTES.md`](hardware/HARDWARE-ROOT-NOTES.md)).
 
 The replacement server returns an **empty** upgrade list by default (no offer),
 but on request it can advertise and serve a real over-the-air update
