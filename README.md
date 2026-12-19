@@ -284,8 +284,9 @@ unsigned, so whatever you serve is flashed unchecked).
    avoid re-offering the same build in a loop the server remembers each radio once
    it has pulled the image in full — it stores a hash of the radio's MAC, the
    build and the image in `--upgrade-state-file` (default
-   `pure_lounge_upgrades.json`; never the raw MAC) and withholds the offer from
-   that radio afterwards, across restarts too. Advertising a higher
+   `pure_lounge_upgrades.json`, kept next to the server script so it is found
+   whatever directory you launch from; never the raw MAC) and withholds the
+   offer from that radio afterwards, across restarts too. Advertising a higher
    `--upgrade-build` **or** pointing `--upgrade-image` at a different image
    re-offers automatically; to re-flash the very same build and image, pass
    `--readvertise` (or clear the state file).

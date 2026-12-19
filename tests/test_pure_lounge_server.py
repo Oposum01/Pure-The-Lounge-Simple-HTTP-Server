@@ -1117,6 +1117,22 @@ class UpgradeLedgerTests(unittest.TestCase):
             lg2.remember_mac("1.1.1.1", "0021E887D63D")
             self.assertTrue(lg2.upgrade_suppressed("1.1.1.1"))
 
+    def test_resolve_state_file_anchors_to_script_dir(self):
+        here = os.path.dirname(os.path.abspath(pls.__file__))
+        # A bare/relative name resolves next to the server script, not the cwd.
+        self.assertEqual(
+            pls._resolve_state_file("pure_lounge_upgrades.json"),
+            os.path.join(here, "pure_lounge_upgrades.json"),
+        )
+        self.assertEqual(
+            pls._resolve_state_file("sub/ledger.json"),
+            os.path.join(here, "sub/ledger.json"),
+        )
+        # An absolute path is used as given; empty/None -> in-memory (None).
+        self.assertEqual(pls._resolve_state_file("/tmp/x.json"), "/tmp/x.json")
+        self.assertIsNone(pls._resolve_state_file(""))
+        self.assertIsNone(pls._resolve_state_file(None))
+
     def test_normalize_mac(self):
         self.assertEqual(pls._normalize_mac("00:21:E8:87:d6:3d"), "0021E887D63D")
         self.assertEqual(pls._normalize_mac(b"0021e887d63d"), "0021E887D63D")

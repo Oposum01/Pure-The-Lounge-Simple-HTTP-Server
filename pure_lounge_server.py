@@ -357,6 +357,22 @@ def _upgrade_token(mac: str, build: str, image_fp: str) -> str:
     return hashlib.sha256(f"{mac}|{build}|{image_fp}".encode("ascii")).hexdigest()
 
 
+def _resolve_state_file(path: str | None) -> str | None:
+    """Resolve the OTA ledger path.
+
+    Empty/None -> None (in-memory only). A bare or relative name is anchored
+    next to this server script, not the process's working directory, so the
+    ledger is found and written in the same place however the server is
+    launched (e.g. ``python3 /opt/pure/pure_lounge_server.py`` from any cwd).
+    An absolute path is used as given.
+    """
+    if not path:
+        return None
+    if not os.path.isabs(path):
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), path)
+    return path
+
+
 log = logging.getLogger("pure-lounge")
 
 # ---------------------------------------------------------------------------
@@ -2174,9 +2190,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default="pure_lounge_upgrades.json",
         help="File that remembers which radios have already pulled the advertised "
         "build, so the offer is withheld from a radio once it has flashed (no "
-        "manual restart needed). Stores only a hash of MAC+build, never a raw MAC. "
-        "Default: %(default)s. Set empty to keep the ledger in memory only "
-        "(resets on restart).",
+        "manual restart needed). Stores only a hash of MAC+build+image, never a "
+        "raw MAC. A bare or relative name is resolved next to this server script "
+        "(not the working directory), so it is found however the server is "
+        "launched; default %(default)s. Set empty to keep the ledger in memory "
+        "only (resets on restart).",
     )
     parser.add_argument(
         "--readvertise",
@@ -2237,6 +2255,7 @@ def main(argv: list[str] | None = None) -> int:
             )
     upgrade: dict[str, str] | None = None
     upgrade_image: bytes | None = None
+    state_file: str | None = None
     if args.advertise_upgrade:
         upgrade = {
             "internal_build": args.upgrade_build,
@@ -2246,6 +2265,7 @@ def main(argv: list[str] | None = None) -> int:
             "url": args.upgrade_url,
             "description": "Firmware update",
         }
+        state_file = _resolve_state_file(args.upgrade_state_file)
         log.warning(
             "ADVERTISING firmware upgrade %s (url=%s) as <SoftwareUpgrade/> "
             "attributes -- the form proven to make the radio show an update offer. "
@@ -2254,7 +2274,7 @@ def main(argv: list[str] | None = None) -> int:
             "to stop the server; use --readvertise to offer it again.",
             args.upgrade_build,
             args.upgrade_url or "(none)",
-            args.upgrade_state_file or "in-memory",
+            state_file or "in-memory (resets on restart)",
         )
         if args.upgrade_image:
             try:
@@ -2287,9 +2307,7 @@ def main(argv: list[str] | None = None) -> int:
         extra_register_keys=tuple(k.encode("utf-8") for k in args.register_keys),
         software_upgrade=upgrade,
         software_upgrade_image=upgrade_image,
-        upgrade_state_file=(
-            (args.upgrade_state_file or None) if args.advertise_upgrade else None
-        ),
+        upgrade_state_file=state_file,
         readvertise=args.readvertise,
     )
     lounge.load_upgraded()
