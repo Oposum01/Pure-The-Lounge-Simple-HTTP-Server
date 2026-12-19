@@ -123,7 +123,8 @@ venv/bin/python -I dnload.py telnetd_image_v7.bin --pid 0x0141   # ~445 s, ~9 Ki
 ```
 
 Pass `--pid` to match the ID `dfu-util`/`lsusb` reports for your unit (the notes
-above use `0x0158`; the field radio enumerated as `0x0141`). `--vid` defaults to
+above use `0x0158` (a `.005` radio); the field radio on `0x0141` was running `.001`
+(see the build→PID table below). `--vid` defaults to
 `0x149a` and `--block` to 528.
 
 It first cleans DFU status to idle (ABORT + a read‑only block‑0 UPLOAD + ABORT
@@ -144,8 +145,24 @@ venv/bin/python -I upl.py probe.bin --size 0x10000  # quick 64 KiB probe first
 It reads the DFU window (`0x665A0 .. 0x420000`: loader + kernel + SQFS + FREE),
 which is everything a flash can touch; NVS is below it and is not read.
 
-**Product ID varies by unit/session** (`149a:0158` and `149a:0141` both seen):
-pass the ID your unit enumerates with as `--pid`.
+**The DFU product ID is set by the installed firmware build** (VID is always
+`149a`). Pure's update ships three images, each with its own USB product ID in
+the DFU suffix, and a radio in DFU mode enumerates with the PID of the build it
+is running:
+
+| Firmware build | Version string | Region | DFU product ID | `dnload.py --pid` |
+|---|---|---|---|---|
+| `…65.0.0.001` | `v5.1` | — | `149a:0141` | `0x0141` |
+| `…65.0.0.005` | `v5.1a` | EU | `149a:0158` | `0x0158` (default) |
+| `…65.0.0.008` | `v5.1_US` | US | `149a:0160` | `0x0160` |
+
+Check with `lsusb` / `dfu-util` and pass `--pid` to match. The telnet and
+WLAN/OTA **v10** images are built from the **`.005` (EU, v5.1a)** base, so they
+carry `0158`; on a `.001` or **`.008` (US, v5.1_US)** radio pass that unit's PID
+(`0141` / `0160`). The `.008` US build enlarged the SQFS partition slot by
+**94,208 B** (`0x273000` → `0x28A000`), so for a `.008` radio rebuild the image
+from a `.008` dump rather than flashing the `.005`-based one. (The disassembly
+target `re/conwy.app.elf` is the `.008` US build; see `re/FIRMWARE-RE-NOTES.md`.)
 
 ## Flash / partition layout
 
@@ -167,6 +184,29 @@ Root FS is a **read‑only SquashFS** on flash (`/dev/mtdblock2`), **no initramf
 Consequences: a DFU flash can never wipe your Wi‑Fi/user settings, and this
 image contains none of them. The radio stores the **precomputed 256‑bit WPA
 PSK (64 hex)**, not the plaintext passphrase.
+
+### SQFS slot size varies by build (and the FREE space after it)
+
+The SQFS partition size is not fixed — it is set by the installed firmware build,
+the same way the DFU product ID is. The loader builds the `mtdparts` command line
+above from a small partition table in the flashed image (SQFS size at image offset
+`0x58`, FREE start at `0x64`, FREE size at `0x68`; no checksum, the 4th field is
+`0`). SQFS always starts at `0x18A740`; what changes is how the space up to the end
+of the flash (`0x420000`) is split between SQFS and the empty FREE region after it:
+
+| Build | SQFS slot | SQFS end (= FREE start) | FREE … `0x420000` |
+|---|---|---|---|
+| `.005` (EU, v5.1a) | `0x273000` (2,568,192 B) | `0x3FD740` | `0x228C0` = 141,504 B (~138 KiB) |
+| `.008` (US, v5.1_US) | `0x28A000` (2,662,400 B) | `0x414740` | `0xB8C0` = 47,296 B (~46 KiB) |
+
+So `.008` moved **94,208 B (`0x17000`, 92 KiB)** of the EU build's FREE tail into
+the SQFS slot. The chip tops out at `0x420000` (4,325,376 B; AT45DB321x, 528-byte
+DataFlash pages), so the absolute maximum SQFS (FREE = 0) is `0x2958C0`. The telnet
+and v10 images use the `.005` slot (`0x273000`), which is why the WLAN build shrinks
+`wpa_supplicant` ("lean2") to fit; rebuilding with the `.008` table would reclaim
+the 92 KiB. Per the firmware RE notes the `.005` and `.008` loader + kernel are
+byte-identical (only the partition table differs), so the `.005` loader should
+honour the bigger slot — untested on a `.005` unit, so validate by flashing.
 
 ## Hardware map
 
