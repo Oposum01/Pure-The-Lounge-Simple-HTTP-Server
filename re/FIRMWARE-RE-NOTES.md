@@ -38,7 +38,9 @@ protocol is the same on every build (005 and 008 share the login validator).
 Builds are told apart on the wire by the build hash in `DeviceObject`.
 
 The vendor's v5.1 updater is gone (host `drive.aqipa.com` is NXDOMAIN, no
-archived binaries), so **v5.1a (005) is the newest firmware that exists**.
+archived binaries), so **no firmware newer than v5.1 exists** (no v5.2). The
+005 and 008 suffixes are **regional build variants** of that same v5.1 — EU
+(v5.1a) and US (v5.1_US) — not successive software versions.
 
 ### Reading a radio's identity from `X_RegisterDevice`
 
@@ -225,13 +227,18 @@ reject the menu). Verified rules:
 No separate update server: `xsoftwareupgrade.c` uses the portal
 (`X_GetSoftwareUpgradeList` with `pure:SwBuild`, plus `<pure:SoftwareUpgrades/>`
 in `X_GetInfo`) and downloads only when the reply carries a `<SoftwareUpgrade>`
-entry (`InternalBuild`/`BuildNumber`/`Version`/`Url`); the image lands in
-`/tmpramfs/dfuimage` as a CRC32-checked `.dfu`. The firmware is **not
+entry — its `InternalBuild`/`BuildNumber`/`Version`/`Url` and the rest must be
+**attributes**, not child elements, or the on-device offer never fires. The image
+lands in `/tmpramfs/dfuimage` as a CRC32-checked `.dfu`. The firmware is **not
 cryptographically signed** (every partition-table entry's signature word is
 `0x00000000`; modified images boot — see
-[`re/hardware/HARDWARE-ROOT-NOTES.md`](re/hardware/HARDWARE-ROOT-NOTES.md)), so a
-replacement server's only safeguard is to **never offer an upgrade**: the
-server always returns an empty upgrade list.
+[`re/hardware/HARDWARE-ROOT-NOTES.md`](re/hardware/HARDWARE-ROOT-NOTES.md)).
+
+The replacement server returns an **empty** upgrade list by default (no offer),
+but on request it can advertise and serve a real over-the-air update
+(`--advertise-upgrade` / `--upgrade-image`): offer, download and flash then work
+end-to-end from this server, no USB. Because the image is unsigned, enable it only
+for one you built and trust; recovery from a bad flash is USB-DFU.
 
 ## External references
 
