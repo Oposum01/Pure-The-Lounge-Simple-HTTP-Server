@@ -1,5 +1,8 @@
 # Pure Siesta Flow in USB-DFU mode ("Waiting for upgrade") — allow unprivileged
-# access so dnload.py / upl.py work without sudo. Product ID varies by
-# unit/session (0158 and 0141 both seen on real radios).
-SUBSYSTEM=="usb", ATTR{idVendor}=="149a", ATTR{idProduct}=="0158", MODE="0666", TAG+="uaccess"
+# access so dnload.py / upl.py work without sudo. VID is always 149a; the DFU
+# product ID is set by the installed firmware build: .001 (v5.1)->0141,
+# .005 (v5.1a, EU)->0158, .008 (v5.1_US, US)->0160 (see HARDWARE-ROOT-NOTES.md).
+# One rule per PID so every build works.
 SUBSYSTEM=="usb", ATTR{idVendor}=="149a", ATTR{idProduct}=="0141", MODE="0666", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="149a", ATTR{idProduct}=="0158", MODE="0666", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="149a", ATTR{idProduct}=="0160", MODE="0666", TAG+="uaccess"

@@ -7,9 +7,11 @@ Writes an image block-sequentially. More reliable than dfu-util on this device
 Usage:
     python3 dnload.py IMAGE [--vid 0x149a] [--pid 0x0158] [--block 528]
 
-The product ID is not the same on every unit/session: these notes use
-``149a:0158``, but a radio in the field enumerated as ``149a:0141``. Pass
-``--pid`` to match what dfu-util/lsusb reports.
+The product ID is set by the installed firmware build (VID is always 149a):
+``.001`` (v5.1)->``0141``, ``.005`` (v5.1a, EU)->``0158``, ``.008`` (v5.1_US,
+US)->``0160``. These notes use ``149a:0158`` (a .005 EU radio); a field radio on
+``149a:0141`` was running .001.
+Pass ``--pid`` to match what dfu-util/lsusb reports.
 
 The DFU state is cleared first (ABORT + a read-only UPLOAD + ABORT, repeated
 until idle) because the device otherwise reports ``status(14)`` at the initial
