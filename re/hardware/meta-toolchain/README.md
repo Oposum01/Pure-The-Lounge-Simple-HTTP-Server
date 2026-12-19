@@ -147,11 +147,10 @@ it, working around three busybox gaps:
 3. **Where to run it.** `/tmp` is tmpfs and exec-capable; nothing touches flash.
    Run `/tmp/t; echo RC=$?`.
 
-This is the clean, non-DFU way to iterate on device code — and it supersedes the
-"byte-exact binary transfer is impossible" note in HARDWARE-ROOT-NOTES.md: *in*
-is solved by echo-octal, and *out* byte-exact is solved by the dump tool (a Meta
-binary that `read()`s the device and streams it over a TCP socket, bypassing the
-pty entirely).
+This is the clean, non-DFU way to iterate on device code, and supersedes the
+"binary transfer over the pty is impossible" note in HARDWARE-ROOT-NOTES.md:
+*in* is solved by echo-octal, *out* byte-exact by the dump tool (a Meta binary
+that `read()`s the device and streams it over TCP, bypassing the pty).
 
 ### The dump tool, end to end
 

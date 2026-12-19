@@ -14,15 +14,13 @@ up to an internet station. Before the shutdown I captured the (plain HTTP)
 traffic to `radio.thelounge.com` / `p.flowlive.com` and reverse-engineered the
 protocol; this server replays it locally.
 
-The project has since grown well past the original stuck point (the login
-`pure:CredentialObject`): the login credential crypto and the session-key login
-handshake are now solved, and the firmware —
-Imagination **META**, not the "nearly unknown architecture" it first looked
-like — has been disassembled, both thanks to
-**[@dj1471](https://github.com/dj1471)**'s fork that is merged in here; several
-stations can now be switched from the radio's own menu; and a root shell has been
-obtained over USB-DFU. See [Credits](#credits) for who did what, and
-[`re/FIRMWARE-RE-NOTES.md`](re/FIRMWARE-RE-NOTES.md) /
+The project has since grown well past its original stuck point (the login
+`pure:CredentialObject`): thanks to **[@dj1471](https://github.com/dj1471)**'s
+fork, merged in here, the login/session-key crypto is solved and the firmware —
+Imagination **META**, not the unknown architecture it first looked like — has
+been disassembled; on top of that, stations can be switched from the radio's own
+menu, and a root shell has been obtained over USB-DFU. See [Credits](#credits) for who did
+what, and [`re/FIRMWARE-RE-NOTES.md`](re/FIRMWARE-RE-NOTES.md) /
 [`re/hardware/HARDWARE-ROOT-NOTES.md`](re/hardware/HARDWARE-ROOT-NOTES.md) for the
 details.
 
@@ -44,21 +42,22 @@ details.
   the first main station.
 - **Clock sync** — the radio sets its time from the server (`GetTime`).
 - **Runs unattended** — one hardened `systemd` service, one log line per request.
-- **Optional: a root shell on the radio** — flashing the included
-  `re/hardware/telnetd_image_v7.bin` (a minimal telnet-only image) over USB-DFU
-  enables `telnetd`, giving a `root` shell on the device's (busybox) Linux. The
-  current **v10** image — telnet plus updated WLAN firmware/wpa and over-the-air
-  flashing — is built by `re/hardware/build_dfu.sh` (its `.bin`/`.dfu` are kept
-  local). This is independent of the server — you
-  do **not** need it to use "The Lounge" — but it is handy for tinkering, and as
-  a foothold on the device it opens up further possibilities we may build on in
-  the future (on-device tweaks, reading stored settings, mapping the
-  buttons/GPIO, …). See
+- **Optional: a root shell on the radio** — flashing a modified firmware image
+  enables `telnetd`, giving a `root` shell on the device's (busybox) Linux. You
+  can deliver that image either over **USB-DFU**, or **over-the-air from this
+  server** (`--advertise-upgrade`, see *Firmware updates* above — no USB, no cable
+  needed). The current **v10** image adds updated WLAN firmware, a patched
+  `wpa_supplicant` (KRACK/EAPOL fixes) and OTA flashing; build it with
+  `re/hardware/build_dfu.sh`. For a quick shell without a toolchain the repo also
+  ships the pre-built minimal `re/hardware/telnetd_image_v7.bin` (telnet only).
+  None of this is needed to use "The Lounge" for internet radio — it is a
+  separate, optional foothold for on-device tinkering. See
   [`re/hardware/HARDWARE-ROOT-NOTES.md`](re/hardware/HARDWARE-ROOT-NOTES.md).
 
 Deliberately **not** provided, to keep the radio local and safe: the paid music
-store, adverts/editorial, album art and slideshows, account/favourites sync, and
-firmware updates (see *What it changes about the radio's behaviour*, below).
+store, adverts/editorial, album art and slideshows, and account/favourites sync.
+Firmware updates are **off by default** but available as opt-in OTA (see *What it
+changes about the radio's behaviour*, below).
 
 ## What it does
 
@@ -261,7 +260,7 @@ flashing, in [`re/hardware/HARDWARE-ROOT-NOTES.md`](re/hardware/HARDWARE-ROOT-NO
 
 | | |
 |---|---|
-| Firmware | **v5.1a** (`conwy` `2.53.1.65.005`), Pure's last V5.1 (Dec 2021) — the base of the telnet/OTA images in `re/hardware/` |
+| Firmware | **v5.1a** (`conwy` `2.53.1.65.005`), Pure's last V5.1 (Dec 2021) — the base of the v10 telnet/OTA image in `re/hardware/` |
 | SoC / CPU | Frontier Silicon **Chorus 2**, Imagination **META** 1.2 @ 133.9 MHz |
 | OS | Linux 2.4.34.5, busybox 1.2.1, uClibc 0.9.28, GStreamer 0.10 |
 | RAM | 28 MB |
@@ -290,13 +289,13 @@ flashing, in [`re/hardware/HARDWARE-ROOT-NOTES.md`](re/hardware/HARDWARE-ROOT-NO
   `<placeholders>` for any other system/user.
 - `re/hardware/` — device-side notes and artefacts:
   [`HARDWARE-ROOT-NOTES.md`](re/hardware/HARDWARE-ROOT-NOTES.md) (root shell over
-  USB-DFU, flash/partition layout, the hardware map), `bootlog_v7.txt` (the early
-  boot log), `telnetd_image_v7.bin` (a minimal flashable image with just
-  `telnetd` enabled), `dnload.py` (a pyusb DFU flasher), `build_telnet_image.sh` +
-  `assemble.py` (rebuild that image from your own dump), and `build_dfu.sh` +
-  `build_wlan_image.sh` (build the current **v10** image: telnet + WLAN firmware
-  9.70.10 + wpa_supplicant 0.5.11 with KRACK/EAPOL fixes + an OTA-flashable
-  `.dfu`; the `.bin`/`.dfu` are full-flash material, git-ignored wherever you build them, so keep them out of the repo).
+  USB-DFU, flash/partition layout, the hardware map), `dnload.py` (a pyusb DFU
+  flasher), and `build_dfu.sh` + `build_wlan_image.sh` (build the current **v10**
+  image: telnet + WLAN firmware 9.70.10 + wpa_supplicant 0.5.11 with KRACK/EAPOL
+  fixes + an OTA-flashable `.dfu`; the `.bin`/`.dfu` are full-flash material,
+  git-ignored wherever you build them). Also the pre-built minimal
+  `telnetd_image_v7.bin` (just `telnetd`), `build_telnet_image.sh` + `assemble.py`
+  to rebuild it from your own dump, and `bootlog_v7.txt` (the early boot log).
 
 ## Further reading
 

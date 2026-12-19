@@ -20,10 +20,9 @@ need any of it.
 
 ## Decompiling conwy to C
 
-`conwy.app.elf` can be decompiled to readable C (3435 functions, 0 errors) — as far
-as is known, a first for this firmware. The decompiled sources are **not committed**:
-they are derived from Pure's proprietary firmware, so `re/decompile-conwy.sh`
-produces them locally (git-ignored) instead.
+`conwy.app.elf` decompiles to readable C (3435 functions, 0 errors). The sources
+are **not committed** — they are derived from Pure's proprietary firmware — so
+`re/decompile-conwy.sh` produces them locally (git-ignored) instead.
 
 ```bash
 ./re/decompile-conwy.sh                 # build unlace once, decompile the whole binary

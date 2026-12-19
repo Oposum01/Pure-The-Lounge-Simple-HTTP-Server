@@ -5,11 +5,29 @@ network, plus the flash layout and hardware map discovered along the way. This
 complements [`../FIRMWARE-RE-NOTES.md`](../FIRMWARE-RE-NOTES.md) (the Lounge
 protocol / login crypto) with the device side.
 
-> These notes and the image here are for **your own radio**. `telnetd_image_v7.bin`
-> is a modified copy of Pure's firmware (Pure shut the service down in 2023). It
-> contains **no personal data** — Wi‑Fi credentials live in the NVS partition,
-> which is *outside* the region a DFU flash can reach (see below), so they are
-> never part of this image and survive every flash.
+> These notes and images are for **your own radio**. The images here are modified
+> copies of Pure's firmware (Pure shut the service down in 2023). They contain
+> **no personal data** — Wi‑Fi credentials live in the NVS partition, which is
+> *outside* the region a DFU flash can reach (see below), so they are never part
+> of an image and survive every flash.
+
+## The images: minimal v7, full v10
+
+Both images are built from stock v5.1a (EU, `.005`) firmware and flash over
+USB-DFU (below); an image you serve yourself can also be delivered **over-the-air**
+from the Lounge server (`--advertise-upgrade`), no cable needed:
+
+- **v10 — the current image.** Telnet root **plus** updated WLAN firmware
+  (9.70.10), a patched `wpa_supplicant` (0.5.11, KRACK/EAPOL fixes) and
+  **over-the-air flashing**. You build it yourself with [`build_dfu.sh`](build_dfu.sh)
+  (+ [`build_wlan_image.sh`](build_wlan_image.sh)); its `.bin`/`.dfu` are
+  full-flash material and git-ignored, so they are not committed.
+- **v7 — the minimal pre-built image** (`telnetd_image_v7.bin`, tracked here):
+  stock firmware with only `telnetd` added. The quickest root shell when you want
+  no toolchain — the quickstart below uses it.
+
+Everything else here (root login, flashing, recovery, flash layout) applies to
+both.
 
 ## TL;DR — get a root shell
 
@@ -35,7 +53,7 @@ works. The root password is `test` (`/etc/shadow` hash
 (`S10modules.sh`), so editing `/etc` in the squashfs image *does* take effect;
 there is no NVS override of `passwd`/`shadow`.
 
-## The image
+## The minimal v7 image
 
 | | |
 |---|---|
@@ -96,7 +114,7 @@ brick:
 - If a flash boots into a hang — e.g. it stays on the **"Siesta Flow" splash
   screen** — **just wait; do _not_ power‑cycle.** Leave it on the splash for
   roughly **5 minutes** (give it that long; it is not instant) and the radio
-  gives up on its own and **re‑enumerates as USB DFU `149a:0158`** ("Waiting for
+  gives up on its own and **re‑enumerates as USB DFU `149a:0158`, the `.005` build's PID** ("Waiting for
   upgrade"), ready for another flash. No menu needed.
 - Then re‑flash your backup (or a fixed image). Writing the original dump back is
   byte‑for‑byte identical, so even a *partial* write can't corrupt it.
@@ -231,51 +249,38 @@ honour the bigger slot — untested on a `.005` unit, so validate by flashing.
 ## The boot log, and how it was captured
 Full early boot log: [`bootlog_v7.txt`](bootlog_v7.txt).
 
-Capturing it is not as simple as `dmesg` after boot. The moment userspace
-starts, the kernel log fills with a recurring `*Write fault to cached page (addr
-0x80ab45c, pc 0x80040a4, …)` line — a **benign** META MMU cache‑write‑fault retry
-from the first userspace instruction, not an error — which overwrites the small
-ring buffer within milliseconds, so by the time you can `telnet` in the real boot
-messages are long gone.
-
-So `telnetd_image_v7.bin` captures the log from inside the boot itself: at the
-**very top of `/etc/init.d/rcS`** (before `conwy` starts) it does `dmesg >
-/tmp/bootlog_once.txt`, then drains `dmesg -c >> /tmp/bootlog.txt` in a short loop.
-That writes the real kernel boot messages to a file *before* the write‑fault spam
-can overwrite them; the 60 s telnet delay then no longer matters. After booting,
-`cat /tmp/bootlog_once.txt`. (A populated `ttyS0` serial console would be the
-other way to get it — see *Serial* above.)
+`dmesg` after boot is too late: the moment userspace starts, a recurring
+`*Write fault to cached page …` line — a **benign** META MMU cache‑write‑fault
+retry, not an error — floods and overwrites the small ring buffer within
+milliseconds. So the v7 image captures the log from inside the boot: at the
+**top of `/etc/init.d/rcS`** (before `conwy`) it does `dmesg >
+/tmp/bootlog_once.txt`, then drains `dmesg -c >> /tmp/bootlog.txt` in a short
+loop — writing the real kernel messages out before the spam overwrites them.
+Read them after boot with `cat /tmp/bootlog_once.txt`. (A populated `ttyS0`
+console — see *Serial* — is the other way.)
 
 Key facts it revealed: 28 MB RAM; flash is an **AT45DB321x** SPI DataFlash; the
-kernel's own `squashfs: version 3.1 (2006/08/19)` driver (the reason a repack
-needs mksquashfs 3.0); and the two 16550A UARTs.
+kernel's own `squashfs: version 3.1 (2006/08/19)` driver (why a repack needs
+mksquashfs 3.0); and the two 16550A UARTs.
 
 ## WLAN power-save — leave it off
 
 The Marvell Libertas 8686 driver supports WLAN power-save (`iwconfig eth0 power
-on`; the card sleeps between beacons), which is tempting as a power saver — but
-**leave it off**, which is the stock boot default. Nothing in stock userspace
-touches it: `/bin/wifi_setup.sh` only does `insmod` + `iwpriv setregioncode` +
-`wpa_supplicant`, and conwy has no power-management (`SIOCSIWPOWER`) code, so a
-single explicit `iwconfig … power on` line would stick — but you don't want it to.
+on`), tempting as a power saver — but **leave it off** (the stock boot default).
+Nothing in stock userspace touches it (`/bin/wifi_setup.sh` only does `insmod` +
+`iwpriv setregioncode` + `wpa_supplicant`; conwy has no `SIOCSIWPOWER` code), so
+an explicit `iwconfig … power on` line would stick — but you don't want it to:
+with power-save on, an otherwise-idle radio repeatedly **disassociated and
+reassociated** (~5 s gaps, high `Tx excessive retries`) despite a strong signal
+(~−59 dBm). `iwconfig eth0 power off` stops it.
 
-With power-save on, an otherwise-idle radio repeatedly **disassociated and
-reassociated** (~5 s gaps) over a quiet period, with a high `Tx excessive
-retries` count, even though the signal was strong (~−59 dBm, SNR ~38 dB). That is
-the classic interaction between power-save wake races and the AP's inactivity
-timer (hostapd `ap_max_inactivity`, default 300 s): the station dozes, the AP
-deauthenticates the "inactive" station, and it has to reassociate on wake.
-Turning power-save back off (`iwconfig eth0 power off` → `Power Management:off`)
-stops the reassociations.
-
-So the v10 image deliberately does **not** enable power-save. If you want it
-anyway, raise the AP's `ap_max_inactivity` to match (and still expect the brief
-reassociations); to make it persistent you would append the `iwconfig` line to
-`/bin/wifi_setup.sh` in the build and reflash.
+So the v10 image deliberately leaves power-save off. To enable it anyway you would
+append the `iwconfig` line to `/bin/wifi_setup.sh` in the build — not recommended.
 
 ## Tooling notes
 The on‑device busybox is minimal: it has `cat`, `ls`, `cp`, `mount`, `ping`,
 `nslookup`, `udhcpc`, but **no** `dd`/`nc`/`wget`/`tftp`/`od`/`grep`/`sed`/
 `strings`/`i2c-tools`/compiler. Byte‑exact binary transfer over the telnet pty
-is impossible (cooked‑mode OPOST expands TABs lossily); text streams fine. The
-clean binary channel is DFU.
+is impossible (cooked‑mode OPOST expands TABs lossily); text streams fine. DFU is one clean binary channel —
+[`meta-toolchain/README.md`](meta-toolchain/README.md) shows another (echo-octal
+in, a small dump binary streaming out over TCP) that bypasses the pty entirely.
