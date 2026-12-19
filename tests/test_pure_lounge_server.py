@@ -14,6 +14,7 @@ import re
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from http.client import HTTPConnection
 from urllib.parse import quote, unquote
@@ -1096,6 +1097,110 @@ class UpgradeLedgerTests(unittest.TestCase):
         self.assertEqual(pls._normalize_mac(b"0021e887d63d"), "0021E887D63D")
         self.assertIsNone(pls._normalize_mac("nope"))
         self.assertIsNone(pls._normalize_mac(None))
+
+
+class UpgradeLedgerHTTPTests(unittest.TestCase):
+    """End-to-end over real HTTP: a simulated boot shows the offer, downloads the
+    image in full, and the offer is then withheld — persisting across a restart.
+    One radio (all requests come from 127.0.0.1)."""
+
+    BUILD = "2.53.1.66.0.0.005"
+    IMAGE = b"PURE-DFU-IMAGE-" * 200  # ~3 KB stand-in for the real .dfu
+    URL = "http://radio.thelounge.com/fw/update.dfu"
+
+    def _start(self, state_file, readvertise=False):
+        lounge = pls.Lounge(
+            radio_url="http://x/live.mp3",
+            software_upgrade={
+                "internal_build": self.BUILD,
+                "build_number": self.BUILD,
+                "user_version": self.BUILD,
+                "level": "1",
+                "url": self.URL,
+                "description": "Firmware update",
+            },
+            software_upgrade_image=self.IMAGE,
+            upgrade_state_file=state_file,
+            readvertise=readvertise,
+        )
+        lounge.load_upgraded()
+        httpd = pls.build_server(lounge, "127.0.0.1", 0)
+        port = httpd.server_address[1]
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        return port
+
+    def _req(self, port, method, path, body=None):
+        conn = HTTPConnection("127.0.0.1", port, timeout=5)
+        hdrs = {"Host": HOST}
+        if body is not None:
+            hdrs["Content-Type"] = "application/x-www-form-urlencoded"
+        conn.request(method, path, body=body, headers=hdrs)
+        resp = conn.getresponse()
+        data = resp.read()
+        conn.close()
+        return resp, data
+
+    def _login(self, port, mac="001122334455"):
+        self._req(
+            port,
+            "POST",
+            "/radioportal/content.cds",
+            body=f"action=X_Login&pure:CredentialObject={CRED_PHASE_2}"
+            f"&pure:MAC={mac}&pure:PV=x",
+        )
+
+    def _offered(self, port):
+        _, data = self._req(
+            port,
+            "GET",
+            "/radioportal/content.cds"
+            "?action=X_GetSoftwareUpgradeList&pure:SwBuild=64",
+        )
+        return self.BUILD.encode() in data
+
+    def _download(self, port, state):
+        """GET the image, then wait until the mark is persisted. The server
+        writes the ledger off the request path (after the response is sent), so
+        wait for it the way a real restart would — the old process persists
+        before the new one reads it."""
+        resp, body = self._req(port, "GET", "/fw/update.dfu")
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(len(body), len(self.IMAGE))  # full image delivered
+        for _ in range(200):
+            try:
+                if os.path.getsize(state) > 2:  # non-empty JSON list written
+                    return
+            except OSError:
+                pass
+            time.sleep(0.01)
+        self.fail("ledger was not persisted after a full download")
+
+    def test_offer_withheld_after_full_download_and_persists(self):
+        with tempfile.TemporaryDirectory() as d:
+            state = os.path.join(d, "ledger.json")
+            port = self._start(state)
+            self._login(port)
+            self.assertTrue(self._offered(port))  # offered before the download
+            self._download(port, state)
+            self.assertFalse(self._offered(port))  # withheld afterwards
+            # The decision persists: a fresh server reading the same state file
+            # still withholds the offer from the same radio.
+            port2 = self._start(state)
+            self._login(port2)
+            self.assertFalse(self._offered(port2))
+
+    def test_readvertise_offers_again(self):
+        with tempfile.TemporaryDirectory() as d:
+            state = os.path.join(d, "ledger.json")
+            port = self._start(state)
+            self._login(port)
+            self._download(port, state)
+            self.assertFalse(self._offered(port))
+            port2 = self._start(state, readvertise=True)
+            self._login(port2)
+            self.assertTrue(self._offered(port2))  # ledger ignored
 
 
 if __name__ == "__main__":
