@@ -11,7 +11,7 @@ protocol / login crypto) with the device side.
 > *outside* the region a DFU flash can reach (see below), so they are never part
 > of an image and survive every flash.
 
-## The images: minimal v7, full v10
+## The images: full v10, minimal v7
 
 Both images are built from stock v5.1a (EU, `.005`) firmware and flash over
 USB-DFU (below); an image you serve yourself can also be delivered **over-the-air**
@@ -52,6 +52,30 @@ works. The root password is `test` (`/etc/shadow` hash
 `/etc` is a **tmpfs** repopulated from the squashfs at every boot
 (`S10modules.sh`), so editing `/etc` in the squashfs image *does* take effect;
 there is no NVS override of `passwd`/`shadow`.
+
+## The full v10 image
+
+The current image — what you build with [`build_dfu.sh`](build_dfu.sh) (+
+[`build_wlan_image.sh`](build_wlan_image.sh)). Its `.bin`/`.dfu` are full-flash
+material and git-ignored, so they are **not** committed here; this table records
+what a stock build is turned into.
+
+| | |
+|---|---|
+| File | `telnetd_image_v10_wlan.bin` (3 906 144 bytes raw) → `.dfu` (+ 16‑byte DFU suffix, 3 906 160 bytes). Built locally, git‑ignored (no fixed SHA: a repack differs in squashfs timestamps but flashes/boots identically). |
+| Base | official **v5.1a** (`.005`, `conwy` string `2.53.1.65.005 v5.1a`) |
+| Root shell | same as v7 — `telnetd` + the `test` root password, plus `/bin/pull` (a tiny `nc`‑style download helper) |
+| WLAN firmware | `gspi8686.bin` 9.70.3.p24 → **9.70.10** (linux‑firmware libertas `gspi8686_v9.bin`, 126 652 B) |
+| wpa_supplicant | 0.5.7‑MSI‑1 → **0.5.11‑MSI‑1‑krack‑r2** — a "lean2" build (Marvell driver, no 802.1X/EAPOL supplicant) carrying the KRACK and EAPOL‑Key (CVE‑2018‑14526) fixes |
+| conwy.app.elf | **byte‑identical to stock** — the radio app is untouched; OTA offering lives in the server, not the image |
+| Changed region | **only the SQFS slot** (`.005`, `0x273000`); loader, kernel, NVS, partition table and the FREE tail stay byte‑identical |
+| Delivery | USB‑DFU, **or** over‑the‑air from the Lounge server (`--advertise-upgrade`) |
+
+**Why "lean2":** the `.005` SQFS slot (`0x273000`) has no room for both the larger
+new WLAN firmware and a full `wpa_supplicant`, so wpa is trimmed to the
+Marvell/PSK essentials to fit. WPA2‑PSK needs no 802.1X, so the security fixes are
+unaffected. A `.008`‑table rebuild would reclaim the headroom — see *Flash layout*
+below.
 
 ## The minimal v7 image
 
