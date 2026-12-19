@@ -1672,18 +1672,23 @@ class PureHandler(BaseHTTPRequestHandler):
             return
 
         if action == "X_GetSoftwareUpgradeList":
-            # Firmware update check (xsoftwareupgrade.c). An empty upgrade list
-            # is the correct "no upgrade available" answer: the radio only
-            # downloads when a <SoftwareUpgrade> entry (InternalBuild /
-            # BuildNumber / Version / Url) is present, so we advertise none.
-            # There is no separate update host in the firmware — it all goes
-            # through this portal call and X_GetInfo's <SoftwareUpgrades/>.
+            # Firmware update check (xsoftwareupgrade.c). The response must
+            # always carry the <pure:SoftwareUpgrades> element, empty when there
+            # is no update: the captured live Pure server answered SwBuild=64
+            # with <pure:SoftwareUpgrades /> inside the response (see
+            # re/Siesta-Flow-after-coldboot-play-lounge.pcap and the 2022
+            # capture), and the radio's post-flash upgrade check rejects a bare
+            # <...Response/> without it ("please check the service status").
+            # The radio only downloads when a populated <SoftwareUpgrade> entry
+            # (InternalBuild / BuildNumber / Version / Url) is present; with no
+            # upgrade (or one suppressed by the ledger) the empty element is the
+            # byte-for-byte "no update" answer. No separate update host exists.
             sw = (
                 None
                 if self.lounge.upgrade_suppressed(self.client_address[0])
                 else self.lounge.software_upgrade
             )
-            self._xml(soap(action, software_upgrades(sw) if sw else ""))
+            self._xml(soap(action, software_upgrades(sw)))
             return
 
         if action in ("X_Status", "X_GetAppletPrefs"):

@@ -512,6 +512,11 @@ class ServerTest(unittest.TestCase):
         )
         self.assertEqual(resp.status, 200)
         self.assertIn(b"X_GetSoftwareUpgradeListResponse", data)
+        # The empty element must be PRESENT, byte-for-byte as the live Pure
+        # server answered SwBuild=64 (see the 2022/2023 captures). A bare
+        # <...Response/> without it makes the radio's post-flash upgrade check
+        # report "please check the service status".
+        self.assertIn(b"<pure:SoftwareUpgrades />", data)
         self.assertNotIn(b"SoftwareUpgrade>", data)  # no entry element
         self.assertNotIn(b"Url", data)
         # X_GetInfo must also carry an empty <pure:SoftwareUpgrades />.
