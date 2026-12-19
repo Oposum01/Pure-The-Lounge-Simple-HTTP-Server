@@ -46,8 +46,9 @@ details.
   enables `telnetd`, giving a `root` shell on the device's (busybox) Linux. You
   can deliver that image either over **USB-DFU**, or **over-the-air from this
   server** (`--advertise-upgrade`, see *Firmware updates over the air (OTA)* below — no USB, no cable
-  needed). The current **v10** image adds updated WLAN firmware, a patched
-  `wpa_supplicant` (KRACK/EAPOL fixes) and OTA flashing; build it with
+  needed). The current **v10** image adds updated WLAN firmware (9.70.10) and a
+  patched `wpa_supplicant` (stock 0.5.7 → 0.5.11, KRACK/EAPOL fixes) plus OTA
+  flashing; build it with
   `re/hardware/build_dfu.sh`. For a quick shell without a toolchain the repo also
   ships the pre-built minimal `re/hardware/telnetd_image_v7.bin` (telnet only).
   None of this is needed to use "The Lounge" for internet radio — it is a
@@ -344,8 +345,8 @@ flashing, in [`re/hardware/HARDWARE-ROOT-NOTES.md`](re/hardware/HARDWARE-ROOT-NO
   [`HARDWARE-ROOT-NOTES.md`](re/hardware/HARDWARE-ROOT-NOTES.md) (root shell over
   USB-DFU, flash/partition layout, the hardware map), `dnload.py` (a pyusb DFU
   flasher), and `build_dfu.sh` + `build_wlan_image.sh` (build the current **v10**
-  image: telnet + WLAN firmware 9.70.10 + wpa_supplicant 0.5.11 with KRACK/EAPOL
-  fixes + an OTA-flashable `.dfu`; the `.bin`/`.dfu` are full-flash material,
+  image: telnet + WLAN firmware 9.70.10 + wpa_supplicant upgraded from the stock
+  0.5.7 to 0.5.11 with KRACK/EAPOL fixes + an OTA-flashable `.dfu`; the `.bin`/`.dfu` are full-flash material,
   git-ignored wherever you build them). Also the pre-built minimal
   `telnetd_image_v7.bin` (just `telnetd`), `build_telnet_image.sh` + `assemble.py`
   to rebuild it from your own dump, and `bootlog_v7.txt` (the early boot log).
