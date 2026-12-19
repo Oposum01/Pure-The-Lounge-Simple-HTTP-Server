@@ -17,6 +17,20 @@ WorkingDirectory=/home/pi/pure-lounge
 ExecStart=/usr/bin/python3 /home/pi/pure-lounge/pure_lounge_server.py \
     --stations-dir /home/pi/pure-lounge/stations
 
+# To ALSO offer a firmware upgrade over Wi-Fi, swap the ExecStart above for the
+# one below and drop a .dfu next to the server. OFF by default: the radio FLASHES
+# the served image, which is unsigned. See the README "Firmware updates" section.
+#   - the host of --upgrade-url must be a Pure hostname you already redirect here;
+#     its path is just where the image is served (any path, need not match the file).
+#   - once a radio has pulled the image, the server records a hash of MAC+build+image
+#     in pure_lounge_upgrades.json (next to the script, in WorkingDirectory) and does
+#     not re-offer that build to it; a byte-different image re-offers automatically.
+# ExecStart=/usr/bin/python3 /home/pi/pure-lounge/pure_lounge_server.py \
+#     --stations-dir /home/pi/pure-lounge/stations \
+#     --advertise-upgrade \
+#     --upgrade-url http://radio.thelounge.com/firmware/update.dfu \
+#     --upgrade-image /home/pi/pure-lounge/telnetd_image_v10_wlan.dfu
+
 # Bind port 80 (<1024) without full root:
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 AmbientCapabilities=CAP_NET_BIND_SERVICE
@@ -26,7 +40,10 @@ NoNewPrivileges=yes
 Restart=always
 RestartSec=5
 
-# A little hardening (the server writes nothing to disk)
+# A little hardening. The server writes nothing to disk except, when upgrade
+# advertising is on, the ledger in WorkingDirectory; ProtectSystem=full leaves
+# /home writable, so that keeps working (do not raise it to =strict unless you
+# also allow WorkingDirectory via ReadWritePaths).
 ProtectSystem=full
 PrivateTmp=yes
 

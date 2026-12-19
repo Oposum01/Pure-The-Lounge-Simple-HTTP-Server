@@ -12,7 +12,9 @@ import hmac
 import os
 import re
 import sys
+import tempfile
 import threading
+import time
 import unittest
 from http.client import HTTPConnection
 from urllib.parse import quote, unquote
@@ -510,6 +512,11 @@ class ServerTest(unittest.TestCase):
         )
         self.assertEqual(resp.status, 200)
         self.assertIn(b"X_GetSoftwareUpgradeListResponse", data)
+        # The empty element must be PRESENT, byte-for-byte as the live Pure
+        # server answered SwBuild=64 (see the 2022/2023 captures). A bare
+        # <...Response/> without it makes the radio's post-flash upgrade check
+        # report "please check the service status".
+        self.assertIn(b"<pure:SoftwareUpgrades />", data)
         self.assertNotIn(b"SoftwareUpgrade>", data)  # no entry element
         self.assertNotIn(b"Url", data)
         # X_GetInfo must also carry an empty <pure:SoftwareUpgrades />.
@@ -1008,6 +1015,233 @@ class MultiStationTests(unittest.TestCase):
         )
         self.assertIn('id="lounge"', meta2)
         self.assertIn('parentID="0"', meta2)
+
+
+class UpgradeLedgerTests(unittest.TestCase):
+    """The OTA ledger: a radio that has pulled the advertised image in full is
+    not offered that build again (so no re-flash loop, no manual restart)."""
+
+    BUILD = "2.53.1.66.0.0.005"
+
+    def _lounge(self, state_file=None, readvertise=False, build=None, image=None):
+        return pls.Lounge(
+            radio_url="http://x/live.mp3",
+            software_upgrade={
+                "internal_build": build or self.BUILD,
+                "build_number": build or self.BUILD,
+                "user_version": build or self.BUILD,
+                "level": "1",
+                "url": "http://radio.thelounge.com/fw/u.dfu",
+                "description": "Firmware update",
+            },
+            software_upgrade_image=image,
+            upgrade_state_file=state_file,
+            readvertise=readvertise,
+        )
+
+    def test_offered_until_download_then_withheld(self):
+        lg = self._lounge()
+        ip = "192.168.0.50"
+        lg.remember_mac(ip, "0021E887D63D")
+        self.assertFalse(lg.upgrade_suppressed(ip))  # before the download
+        lg.mark_upgraded(ip)
+        self.assertTrue(lg.upgrade_suppressed(ip))  # after a full download
+
+    def test_other_radio_still_offered(self):
+        lg = self._lounge()
+        lg.remember_mac("10.0.0.1", "AAAAAAAAAAAA")
+        lg.mark_upgraded("10.0.0.1")
+        lg.remember_mac("10.0.0.2", "BBBBBBBBBBBB")
+        self.assertTrue(lg.upgrade_suppressed("10.0.0.1"))
+        self.assertFalse(lg.upgrade_suppressed("10.0.0.2"))
+
+    def test_new_build_re_offers(self):
+        lg = self._lounge()
+        lg.remember_mac("1.1.1.1", "0021E887D63D")
+        lg.mark_upgraded("1.1.1.1")
+        self.assertTrue(lg.upgrade_suppressed("1.1.1.1"))
+        # Bumping the advertised build changes the (MAC, build) key -> offered.
+        lg.software_upgrade = {
+            **lg.software_upgrade,
+            "internal_build": "2.53.1.67.0.0.005",
+        }
+        self.assertFalse(lg.upgrade_suppressed("1.1.1.1"))
+
+    def test_new_image_re_offers_at_same_build(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "ledger.json")
+            lg = self._lounge(state_file=path, image=b"image-A")
+            lg.remember_mac("1.1.1.1", "0021E887D63D")
+            lg.mark_upgraded("1.1.1.1")
+            self.assertTrue(lg.upgrade_suppressed("1.1.1.1"))
+            # Same build, but a different served image -> different key -> the
+            # offer comes back without touching --upgrade-build.
+            lg2 = self._lounge(state_file=path, image=b"image-B")
+            lg2.load_upgraded()
+            lg2.remember_mac("1.1.1.1", "0021E887D63D")
+            self.assertFalse(lg2.upgrade_suppressed("1.1.1.1"))
+            # The original image is still remembered (not re-offered).
+            lg3 = self._lounge(state_file=path, image=b"image-A")
+            lg3.load_upgraded()
+            lg3.remember_mac("1.1.1.1", "0021E887D63D")
+            self.assertTrue(lg3.upgrade_suppressed("1.1.1.1"))
+
+    def test_readvertise_always_offers(self):
+        lg = self._lounge(readvertise=True)
+        lg.remember_mac("1.1.1.1", "0021E887D63D")
+        lg.mark_upgraded("1.1.1.1")
+        self.assertFalse(lg.upgrade_suppressed("1.1.1.1"))
+
+    def test_unknown_ip_is_offered(self):
+        self.assertFalse(self._lounge().upgrade_suppressed("9.9.9.9"))
+
+    def test_no_mac_tracking_when_upgrade_off(self):
+        lg = pls.Lounge(radio_url="http://x/live.mp3")  # no software_upgrade
+        lg.remember_mac("1.1.1.1", "0021E887D63D")
+        with lg._lock:
+            self.assertEqual(lg._ip_mac, {})
+
+    def test_persists_across_restart_without_raw_mac(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "ledger.json")
+            lg = self._lounge(state_file=path)
+            lg.remember_mac("1.1.1.1", "0021E887D63D")
+            lg.mark_upgraded("1.1.1.1")
+            self.assertTrue(os.path.exists(path))
+            # The raw MAC is never written, only a hash.
+            with open(path, encoding="utf-8") as fh:
+                self.assertNotIn("0021E887D63D", fh.read())
+            # A fresh server loads the ledger and still withholds the offer.
+            lg2 = self._lounge(state_file=path)
+            lg2.load_upgraded()
+            lg2.remember_mac("1.1.1.1", "0021E887D63D")
+            self.assertTrue(lg2.upgrade_suppressed("1.1.1.1"))
+
+    def test_resolve_state_file_anchors_to_script_dir(self):
+        here = os.path.dirname(os.path.abspath(pls.__file__))
+        # A bare/relative name resolves next to the server script, not the cwd.
+        self.assertEqual(
+            pls._resolve_state_file("pure_lounge_upgrades.json"),
+            os.path.join(here, "pure_lounge_upgrades.json"),
+        )
+        self.assertEqual(
+            pls._resolve_state_file("sub/ledger.json"),
+            os.path.join(here, "sub/ledger.json"),
+        )
+        # An absolute path is used as given; empty/None -> in-memory (None).
+        self.assertEqual(pls._resolve_state_file("/tmp/x.json"), "/tmp/x.json")
+        self.assertIsNone(pls._resolve_state_file(""))
+        self.assertIsNone(pls._resolve_state_file(None))
+
+    def test_normalize_mac(self):
+        self.assertEqual(pls._normalize_mac("00:21:E8:87:d6:3d"), "0021E887D63D")
+        self.assertEqual(pls._normalize_mac(b"0021e887d63d"), "0021E887D63D")
+        self.assertIsNone(pls._normalize_mac("nope"))
+        self.assertIsNone(pls._normalize_mac(None))
+
+
+class UpgradeLedgerHTTPTests(unittest.TestCase):
+    """End-to-end over real HTTP: a simulated boot shows the offer, downloads the
+    image in full, and the offer is then withheld — persisting across a restart.
+    One radio (all requests come from 127.0.0.1)."""
+
+    BUILD = "2.53.1.66.0.0.005"
+    IMAGE = b"PURE-DFU-IMAGE-" * 200  # ~3 KB stand-in for the real .dfu
+    URL = "http://radio.thelounge.com/fw/update.dfu"
+
+    def _start(self, state_file, readvertise=False):
+        lounge = pls.Lounge(
+            radio_url="http://x/live.mp3",
+            software_upgrade={
+                "internal_build": self.BUILD,
+                "build_number": self.BUILD,
+                "user_version": self.BUILD,
+                "level": "1",
+                "url": self.URL,
+                "description": "Firmware update",
+            },
+            software_upgrade_image=self.IMAGE,
+            upgrade_state_file=state_file,
+            readvertise=readvertise,
+        )
+        lounge.load_upgraded()
+        httpd = pls.build_server(lounge, "127.0.0.1", 0)
+        port = httpd.server_address[1]
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        return port
+
+    def _req(self, port, method, path, body=None):
+        conn = HTTPConnection("127.0.0.1", port, timeout=5)
+        hdrs = {"Host": HOST}
+        if body is not None:
+            hdrs["Content-Type"] = "application/x-www-form-urlencoded"
+        conn.request(method, path, body=body, headers=hdrs)
+        resp = conn.getresponse()
+        data = resp.read()
+        conn.close()
+        return resp, data
+
+    def _login(self, port, mac="001122334455"):
+        self._req(
+            port,
+            "POST",
+            "/radioportal/content.cds",
+            body=f"action=X_Login&pure:CredentialObject={CRED_PHASE_2}"
+            f"&pure:MAC={mac}&pure:PV=x",
+        )
+
+    def _offered(self, port):
+        _, data = self._req(
+            port,
+            "GET",
+            "/radioportal/content.cds"
+            "?action=X_GetSoftwareUpgradeList&pure:SwBuild=64",
+        )
+        return self.BUILD.encode() in data
+
+    def _download(self, port, state):
+        """GET the image, then wait until the mark is persisted. The server
+        writes the ledger off the request path (after the response is sent), so
+        wait for it the way a real restart would — the old process persists
+        before the new one reads it."""
+        resp, body = self._req(port, "GET", "/fw/update.dfu")
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(len(body), len(self.IMAGE))  # full image delivered
+        for _ in range(200):
+            try:
+                if os.path.getsize(state) > 2:  # non-empty JSON list written
+                    return
+            except OSError:
+                pass
+            time.sleep(0.01)
+        self.fail("ledger was not persisted after a full download")
+
+    def test_offer_withheld_after_full_download_and_persists(self):
+        with tempfile.TemporaryDirectory() as d:
+            state = os.path.join(d, "ledger.json")
+            port = self._start(state)
+            self._login(port)
+            self.assertTrue(self._offered(port))  # offered before the download
+            self._download(port, state)
+            self.assertFalse(self._offered(port))  # withheld afterwards
+            # The decision persists: a fresh server reading the same state file
+            # still withholds the offer from the same radio.
+            port2 = self._start(state)
+            self._login(port2)
+            self.assertFalse(self._offered(port2))
+
+    def test_readvertise_offers_again(self):
+        with tempfile.TemporaryDirectory() as d:
+            state = os.path.join(d, "ledger.json")
+            port = self._start(state)
+            self._login(port)
+            self._download(port, state)
+            self.assertFalse(self._offered(port))
+            port2 = self._start(state, readvertise=True)
+            self._login(port2)
+            self.assertTrue(self._offered(port2))  # ledger ignored
 
 
 if __name__ == "__main__":

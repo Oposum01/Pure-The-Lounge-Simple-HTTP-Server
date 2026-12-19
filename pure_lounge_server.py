@@ -21,6 +21,7 @@ import binascii
 import contextlib
 import hashlib
 import hmac
+import json
 import logging
 import os
 import re
@@ -330,6 +331,48 @@ def decode_device_object(obj: str) -> dict[str, str] | None:
     }
 
 
+def _normalize_mac(value: str | bytes | None) -> str | None:
+    """Return a bare 12-hex-uppercase MAC from any separator form, or ``None``.
+
+    Accepts ``00:21:E8:…``, ``0021e8…`` or the ``bytes`` form
+    :func:`_device_mac` returns. The MAC is used only as an opaque ledger key
+    (hashed before it is stored) and is never logged (see AGENTS.md).
+    """
+    if value is None:
+        return None
+    if isinstance(value, bytes):
+        value = value.decode("ascii", "ignore")
+    hexed = re.sub(r"[^0-9A-Fa-f]", "", value).upper()
+    return hexed if len(hexed) == 12 else None
+
+
+def _upgrade_token(mac: str, build: str, image_fp: str) -> str:
+    """Opaque OTA-ledger key for a (MAC, build, image) triple.
+
+    A SHA-256 of ``"<MAC>|<build>|<image-fp>"``, so the state file never stores
+    a raw device MAC, and so bumping the advertised build *or* swapping the
+    served image changes the key and re-enables the offer automatically
+    (``image_fp`` is a fingerprint of the image bytes; empty when no image).
+    """
+    return hashlib.sha256(f"{mac}|{build}|{image_fp}".encode("ascii")).hexdigest()
+
+
+def _resolve_state_file(path: str | None) -> str | None:
+    """Resolve the OTA ledger path.
+
+    Empty/None -> None (in-memory only). A bare or relative name is anchored
+    next to this server script, not the process's working directory, so the
+    ledger is found and written in the same place however the server is
+    launched (e.g. ``python3 /opt/pure/pure_lounge_server.py`` from any cwd).
+    An absolute path is used as given.
+    """
+    if not path:
+        return None
+    if not os.path.isabs(path):
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), path)
+    return path
+
+
 log = logging.getLogger("pure-lounge")
 
 # ---------------------------------------------------------------------------
@@ -636,6 +679,31 @@ class Lounge:
     _active_key_idx: int = 0
     _portal_key_locked: bool = False
     _lock: threading.Lock = field(default_factory=threading.Lock)
+    # --- OTA upgrade ledger ------------------------------------------------
+    # Path of the JSON file that remembers which radios already pulled the
+    # advertised build, so the upgrade is not offered again after it has been
+    # flashed (the radio's reported version never changes across a flash, so a
+    # naive "offer if older" would loop). None -> in-memory only (resets on
+    # restart). Set via --upgrade-state-file.
+    upgrade_state_file: str | None = None
+    # Ignore the ledger and advertise to every radio again (manual re-flash).
+    readvertise: bool = False
+    # Ledger entries: SHA-256("<MAC>|<build>|<image-fp>") so the file never
+    # holds a raw device MAC. Guarded by _lock.
+    _upgraded: set[str] = field(default_factory=set)
+    # client source IP -> radio MAC, learned at login/register while an upgrade
+    # is advertised. In memory only, never logged. Guarded by _lock.
+    _ip_mac: dict[str, str] = field(default_factory=dict)
+    # Fingerprint of the advertised image bytes, folded into the ledger key so a
+    # changed --upgrade-image re-offers even at the same build. Computed once.
+    _upgrade_image_fp: str = field(default="", init=False)
+
+    def __post_init__(self) -> None:
+        self._upgrade_image_fp = (
+            hashlib.sha256(self.software_upgrade_image).hexdigest()[:16]
+            if self.software_upgrade_image is not None
+            else ""
+        )
 
     def station_list(self) -> list[Station]:
         """Return the configured stations, or a single one derived from
@@ -702,6 +770,86 @@ class Lounge:
             "</ASX>\n"
         )
         return body.encode("utf-8")
+
+    # --- OTA upgrade ledger ------------------------------------------------
+
+    def remember_mac(self, ip: str, mac: str | None) -> None:
+        """Tie a radio's source IP to its MAC, so a later upgrade check or
+        download from the same IP can be attributed to the device.
+
+        Only kept while an upgrade is advertised; the MAC stays in memory and is
+        never logged (see AGENTS.md).
+        """
+        if mac is None or self.software_upgrade is None:
+            return
+        with self._lock:
+            self._ip_mac[ip] = mac
+
+    def upgrade_suppressed(self, ip: str) -> bool:
+        """True if the radio at ``ip`` has already pulled the advertised build
+        in full, so the offer should be withheld. ``--readvertise`` overrides
+        this (always offer)."""
+        up = self.software_upgrade
+        if up is None or self.readvertise:
+            return False
+        with self._lock:
+            mac = self._ip_mac.get(ip)
+            if mac is None:
+                return False
+            token = _upgrade_token(mac, up["internal_build"], self._upgrade_image_fp)
+            return token in self._upgraded
+
+    def mark_upgraded(self, ip: str) -> None:
+        """Record that the radio at ``ip`` has pulled the advertised build in
+        full; persisted so it is not re-offered, across restarts too."""
+        up = self.software_upgrade
+        if up is None:
+            return
+        with self._lock:
+            mac = self._ip_mac.get(ip)
+            if mac is None:
+                return
+            token = _upgrade_token(mac, up["internal_build"], self._upgrade_image_fp)
+            if token in self._upgraded:
+                return
+            self._upgraded.add(token)
+            snapshot = sorted(self._upgraded)
+        self._save_upgraded(snapshot)
+        log.info(
+            "radio pulled the full image; build %s will not be offered to it "
+            "again (use --readvertise, or clear %s, to re-offer)",
+            up["internal_build"],
+            self.upgrade_state_file or "the in-memory ledger",
+        )
+
+    def load_upgraded(self) -> None:
+        """Load the persisted upgrade ledger at startup (if a file is set)."""
+        path = self.upgrade_state_file
+        if not path or not os.path.exists(path):
+            return
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, ValueError) as exc:
+            log.warning("cannot read upgrade state file %s: %s", path, exc)
+            return
+        if isinstance(data, list):
+            with self._lock:
+                self._upgraded.update(str(t) for t in data)
+            log.info("loaded %d upgrade ledger entries from %s", len(data), path)
+
+    def _save_upgraded(self, snapshot: list[str]) -> None:
+        """Atomically write the ledger snapshot to the state file (if set)."""
+        path = self.upgrade_state_file
+        if not path:
+            return
+        tmp = f"{path}.tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(snapshot, fh)
+            os.replace(tmp, path)
+        except OSError as exc:
+            log.warning("cannot write upgrade state file %s: %s", path, exc)
 
 
 # ---------------------------------------------------------------------------
@@ -820,8 +968,13 @@ class PureHandler(BaseHTTPRequestHandler):
         no_cache: bool = False,
         log_body: bool = True,
         close_conn: bool = False,
-    ) -> None:
+    ) -> bool:
         """Write a complete HTTP response.
+
+        Returns True if the full response (headers + body) was written, False if
+        the client hung up mid-reply (a reset/broken pipe was caught). Most
+        callers ignore this; the firmware download uses it to tell a complete
+        image transfer from a truncated one.
 
         Sends the same header set, in the same order, as the original portal in
         the capture: ``Connection: keep-alive``, ``Cache-Control: private``,
@@ -897,9 +1050,11 @@ class PureHandler(BaseHTTPRequestHandler):
                     log.debug(
                         "response %d body (%d bytes, binary)", status, len(body)
                     )
+            return True
         except (ConnectionResetError, BrokenPipeError):
             # The radio hung up before we finished replying; nothing to do.
             self.close_connection = True
+            return False
 
     def _status(self, status: int) -> None:
         """Send a status-only response (no body)."""
@@ -1082,10 +1237,15 @@ class PureHandler(BaseHTTPRequestHandler):
             # timeout, and close the connection so the client detects EOF.
             with contextlib.suppress(OSError):
                 self.connection.settimeout(600)
-            self._send(
+            sent = self._send(
                 200, data, "application/octet-stream",
                 log_body=False, close_conn=True,
             )
+            if sent:
+                # The radio now has the whole image and will flash it; don't
+                # offer this build to it again (persisted via the ledger), so
+                # there is no re-flash loop and no need to stop the server.
+                self.lounge.mark_upgraded(self.client_address[0])
             return
 
         # Retired advert/editorial/account/media URLs: answer blank rather than
@@ -1130,6 +1290,11 @@ class PureHandler(BaseHTTPRequestHandler):
         if action == "X_RegisterDevice":
             device_object = _first(form, "pure:DeviceObject")
             self._log_firmware(device_object)
+            # Tie this radio's IP to its MAC (from the DeviceObject) for the OTA
+            # ledger, in case it never sends a pure:MAC login field.
+            self.lounge.remember_mac(
+                self.client_address[0], _normalize_mac(_device_mac(device_object))
+            )
             # The register validator accepts a non-empty NetworkId, but the
             # register *success* path also decrypts the Response blob under
             # the register key and copies decrypted-plaintext[0:0x20] onto
@@ -1314,8 +1479,16 @@ class PureHandler(BaseHTTPRequestHandler):
             form: the parsed POST body.
         """
         credential = _first(form, "pure:CredentialObject")
+        # Remember which radio (by its MAC, sent in the clear as pure:MAC) is at
+        # this source IP, so a later upgrade check/download from the same IP can
+        # be tied to the device for the OTA ledger. Only kept while an upgrade is
+        # advertised; the MAC is never logged (see AGENTS.md).
+        self.lounge.remember_mac(
+            self.client_address[0], _normalize_mac(_first(form, "pure:MAC"))
+        )
         # The phase is identified by credential length alone; the other fields
-        # the radio sends (MAC, PV) are not used. See re/FIRMWARE-RE-NOTES.md.
+        # the radio sends (MAC, PV) are not used for the login itself. See
+        # re/FIRMWARE-RE-NOTES.md.
         if len(credential) == CRED_LEN_PHASE_1:
             log.info("login phase 1 (128-char credential) -> sending session key")
         elif len(credential) == CRED_LEN_PHASE_2:
@@ -1458,6 +1631,11 @@ class PureHandler(BaseHTTPRequestHandler):
             # update. Time is rendered in the zone the radio asked for.
             tz = _first(qs, "pure:Timezone") or _first(qs, "Timezone") or None
             now = _lounge_time(tz)
+            offer = (
+                None
+                if self.lounge.upgrade_suppressed(self.client_address[0])
+                else self.lounge.software_upgrade
+            )
             config = (
                 '&lt;Entry Key="StatusUpdateInterval" Value="10" UpdateID="1" /&gt;'
             )
@@ -1468,7 +1646,7 @@ class PureHandler(BaseHTTPRequestHandler):
                         f"<pure:CurrentTime>{_esc(now)}</pure:CurrentTime>"
                         "<pure:UserInfo>&lt;RegRadioCount&gt;1&lt;/RegRadioCount&gt;"
                         "</pure:UserInfo>"
-                        f"{software_upgrades(self.lounge.software_upgrade)}"
+                        f"{software_upgrades(offer)}"
                         f"<pure:ConfigData>{config}</pure:ConfigData>"
                     ),
                 ),
@@ -1510,14 +1688,23 @@ class PureHandler(BaseHTTPRequestHandler):
             return
 
         if action == "X_GetSoftwareUpgradeList":
-            # Firmware update check (xsoftwareupgrade.c). An empty upgrade list
-            # is the correct "no upgrade available" answer: the radio only
-            # downloads when a <SoftwareUpgrade> entry (InternalBuild /
-            # BuildNumber / Version / Url) is present, so we advertise none.
-            # There is no separate update host in the firmware — it all goes
-            # through this portal call and X_GetInfo's <SoftwareUpgrades/>.
-            sw = self.lounge.software_upgrade
-            self._xml(soap(action, software_upgrades(sw) if sw else ""))
+            # Firmware update check (xsoftwareupgrade.c). The response must
+            # always carry the <pure:SoftwareUpgrades> element, empty when there
+            # is no update: the captured live Pure server answered SwBuild=64
+            # with <pure:SoftwareUpgrades /> inside the response (see
+            # re/Siesta-Flow-after-coldboot-play-lounge.pcap and the 2022
+            # capture), and the radio's post-flash upgrade check rejects a bare
+            # <...Response/> without it ("please check the service status").
+            # The radio only downloads when a populated <SoftwareUpgrade> entry
+            # (InternalBuild / BuildNumber / Version / Url) is present; with no
+            # upgrade (or one suppressed by the ledger) the empty element is the
+            # byte-for-byte "no update" answer. No separate update host exists.
+            sw = (
+                None
+                if self.lounge.upgrade_suppressed(self.client_address[0])
+                else self.lounge.software_upgrade
+            )
+            self._xml(soap(action, software_upgrades(sw)))
             return
 
         if action in ("X_Status", "X_GetAppletPrefs"):
@@ -1971,9 +2158,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "The fields are sent as attributes of <SoftwareUpgrade/>, the form proven "
         "to make the radio's offer oracle fire. No real image is served unless you "
         "point --upgrade-url at one (empty = offer shown, nothing downloaded). "
-        "After a SUCCESSFUL flash, restart WITHOUT this flag: a flash does not "
-        "change the version the radio reports, so it keeps seeing the offer and "
-        "can re-flash in a loop. Off by default.",
+        "A radio that has pulled the full image is remembered and not offered the "
+        "same build again (see --upgrade-state-file), so there is no re-flash loop "
+        "and no need to stop the server; use --readvertise to re-offer. Off by "
+        "default.",
     )
     parser.add_argument(
         "--upgrade-build",
@@ -1994,7 +2182,27 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default="",
         help="Path to a firmware .dfu to serve at --upgrade-url's path when the "
         "radio accepts the offer. WARNING: the radio will FLASH this (CRC-checked, "
-        "unsigned). Omit to only show the offer (download 404s, nothing flashed).",
+        "unsigned). The upgrade ledger fingerprints this file by its CONTENTS, so a "
+        "byte-different rebuild re-offers to an already-flashed radio even under the "
+        "same name. Omit to only show the offer (download 404s, nothing flashed).",
+    )
+    parser.add_argument(
+        "--upgrade-state-file",
+        metavar="PATH",
+        default="pure_lounge_upgrades.json",
+        help="File that remembers which radios have already pulled the advertised "
+        "build, so the offer is withheld from a radio once it has flashed (no "
+        "manual restart needed). Stores only a hash of MAC+build+image, never a "
+        "raw MAC. A bare or relative name is resolved next to this server script "
+        "(not the working directory), so it is found however the server is "
+        "launched; default %(default)s. Set empty to keep the ledger in memory "
+        "only (resets on restart).",
+    )
+    parser.add_argument(
+        "--readvertise",
+        action="store_true",
+        help="Ignore the upgrade ledger and advertise to every radio again (e.g. "
+        "to re-flash a radio with the same build). Off by default.",
     )
     return parser.parse_args(argv)
 
@@ -2049,6 +2257,7 @@ def main(argv: list[str] | None = None) -> int:
             )
     upgrade: dict[str, str] | None = None
     upgrade_image: bytes | None = None
+    state_file: str | None = None
     if args.advertise_upgrade:
         upgrade = {
             "internal_build": args.upgrade_build,
@@ -2058,14 +2267,16 @@ def main(argv: list[str] | None = None) -> int:
             "url": args.upgrade_url,
             "description": "Firmware update",
         }
+        state_file = _resolve_state_file(args.upgrade_state_file)
         log.warning(
             "ADVERTISING firmware upgrade %s (url=%s) as <SoftwareUpgrade/> "
             "attributes -- the form proven to make the radio show an update offer. "
-            "After a SUCCESSFUL flash, stop and restart WITHOUT --advertise-upgrade: "
-            "a flash does not change the reported version, so the radio keeps seeing "
-            "this offer and can re-flash in a loop.",
+            "Once a radio pulls the full image it is remembered (ledger: %s) and "
+            "not offered this build again, so there is no re-flash loop and no need "
+            "to stop the server; use --readvertise to offer it again.",
             args.upgrade_build,
             args.upgrade_url or "(none)",
+            state_file or "in-memory (resets on restart)",
         )
         if args.upgrade_image:
             try:
@@ -2098,7 +2309,10 @@ def main(argv: list[str] | None = None) -> int:
         extra_register_keys=tuple(k.encode("utf-8") for k in args.register_keys),
         software_upgrade=upgrade,
         software_upgrade_image=upgrade_image,
+        upgrade_state_file=state_file,
+        readvertise=args.readvertise,
     )
+    lounge.load_upgraded()
     if not stations and not args.radio_url.strip():
         log.info("no stations and no --radio-url set: Browse/playlists will be empty")
     try:
