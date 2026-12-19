@@ -286,10 +286,12 @@ unsigned, so whatever you serve is flashed unchecked).
    build and the image in `--upgrade-state-file` (default
    `pure_lounge_upgrades.json`, kept next to the server script so it is found
    whatever directory you launch from; never the raw MAC) and withholds the
-   offer from that radio afterwards, across restarts too. Advertising a higher
-   `--upgrade-build` **or** pointing `--upgrade-image` at a different image
-   re-offers automatically; to re-flash the very same build and image, pass
-   `--readvertise` (or clear the state file).
+   offer from that radio afterwards, across restarts too. The image is matched by
+   its **contents** (a hash of the bytes), not its file name — rebuild or swap in
+   a byte-different `.dfu` and the radio is offered it again automatically, even
+   if the file keeps the same name and path. Advertising a higher
+   `--upgrade-build` re-offers the same way. To re-flash the very same build and
+   the byte-identical image, pass `--readvertise` (or clear the state file).
 
 Recovery from a bad flash is USB-DFU
 ([`re/hardware/HARDWARE-ROOT-NOTES.md`](re/hardware/HARDWARE-ROOT-NOTES.md)); NVS

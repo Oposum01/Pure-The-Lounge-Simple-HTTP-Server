@@ -2182,7 +2182,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default="",
         help="Path to a firmware .dfu to serve at --upgrade-url's path when the "
         "radio accepts the offer. WARNING: the radio will FLASH this (CRC-checked, "
-        "unsigned). Omit to only show the offer (download 404s, nothing flashed).",
+        "unsigned). The upgrade ledger fingerprints this file by its CONTENTS, so a "
+        "byte-different rebuild re-offers to an already-flashed radio even under the "
+        "same name. Omit to only show the offer (download 404s, nothing flashed).",
     )
     parser.add_argument(
         "--upgrade-state-file",
