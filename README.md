@@ -107,8 +107,10 @@ radio never learns about them:
   not change the version the radio reports (it lives in the device's identity
   store, not the image), so to avoid re-offering the same build in a loop the
   server **remembers a radio once it has pulled the image in full** (a hash of
-  its MAC, in `--upgrade-state-file`) and withholds the offer from it afterwards
-  — you can leave `--advertise-upgrade` on; use `--readvertise` to offer again.
+  its MAC, the build and the image, in `--upgrade-state-file` — never the raw
+  MAC) and withholds that offer from it afterwards — you can leave
+  `--advertise-upgrade` on; a new build or image re-offers, `--readvertise`
+  forces it.
 
 This is not primarily about "telemetry": the radio's outbound traffic is login,
 account/user info, browsing, and fetching adverts/art. The point is to make the
@@ -280,12 +282,13 @@ unsigned, so whatever you serve is flashed unchecked).
 4. **You can leave the server running.** A flash does not change the version the
    radio reports (it lives in the device's identity store, not the image), so to
    avoid re-offering the same build in a loop the server remembers each radio once
-   it has pulled the image in full — it stores a hash of the radio's MAC in
-   `--upgrade-state-file` (default `pure_lounge_upgrades.json`; never the raw MAC)
-   and withholds the offer from that radio afterwards, across restarts too. To
-   deliberately re-flash the same build, pass `--readvertise` (or clear the state
-   file). Advertising a higher `--upgrade-build`, or a new image, re-offers
-   automatically.
+   it has pulled the image in full — it stores a hash of the radio's MAC, the
+   build and the image in `--upgrade-state-file` (default
+   `pure_lounge_upgrades.json`; never the raw MAC) and withholds the offer from
+   that radio afterwards, across restarts too. Advertising a higher
+   `--upgrade-build` **or** pointing `--upgrade-image` at a different image
+   re-offers automatically; to re-flash the very same build and image, pass
+   `--readvertise` (or clear the state file).
 
 Recovery from a bad flash is USB-DFU
 ([`re/hardware/HARDWARE-ROOT-NOTES.md`](re/hardware/HARDWARE-ROOT-NOTES.md)); NVS

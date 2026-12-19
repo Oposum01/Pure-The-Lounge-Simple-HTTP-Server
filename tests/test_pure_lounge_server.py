@@ -1018,7 +1018,7 @@ class UpgradeLedgerTests(unittest.TestCase):
 
     BUILD = "2.53.1.66.0.0.005"
 
-    def _lounge(self, state_file=None, readvertise=False, build=None):
+    def _lounge(self, state_file=None, readvertise=False, build=None, image=None):
         return pls.Lounge(
             radio_url="http://x/live.mp3",
             software_upgrade={
@@ -1029,6 +1029,7 @@ class UpgradeLedgerTests(unittest.TestCase):
                 "url": "http://radio.thelounge.com/fw/u.dfu",
                 "description": "Firmware update",
             },
+            software_upgrade_image=image,
             upgrade_state_file=state_file,
             readvertise=readvertise,
         )
@@ -1060,6 +1061,25 @@ class UpgradeLedgerTests(unittest.TestCase):
             "internal_build": "2.53.1.67.0.0.005",
         }
         self.assertFalse(lg.upgrade_suppressed("1.1.1.1"))
+
+    def test_new_image_re_offers_at_same_build(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "ledger.json")
+            lg = self._lounge(state_file=path, image=b"image-A")
+            lg.remember_mac("1.1.1.1", "0021E887D63D")
+            lg.mark_upgraded("1.1.1.1")
+            self.assertTrue(lg.upgrade_suppressed("1.1.1.1"))
+            # Same build, but a different served image -> different key -> the
+            # offer comes back without touching --upgrade-build.
+            lg2 = self._lounge(state_file=path, image=b"image-B")
+            lg2.load_upgraded()
+            lg2.remember_mac("1.1.1.1", "0021E887D63D")
+            self.assertFalse(lg2.upgrade_suppressed("1.1.1.1"))
+            # The original image is still remembered (not re-offered).
+            lg3 = self._lounge(state_file=path, image=b"image-A")
+            lg3.load_upgraded()
+            lg3.remember_mac("1.1.1.1", "0021E887D63D")
+            self.assertTrue(lg3.upgrade_suppressed("1.1.1.1"))
 
     def test_readvertise_always_offers(self):
         lg = self._lounge(readvertise=True)

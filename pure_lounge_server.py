@@ -346,14 +346,15 @@ def _normalize_mac(value: str | bytes | None) -> str | None:
     return hexed if len(hexed) == 12 else None
 
 
-def _upgrade_token(mac: str, build: str) -> str:
-    """Opaque OTA-ledger key for a (MAC, build) pair.
+def _upgrade_token(mac: str, build: str, image_fp: str) -> str:
+    """Opaque OTA-ledger key for a (MAC, build, image) triple.
 
-    A SHA-256 of ``"<MAC>|<build>"``, so the state file never stores a raw
-    device MAC, and so bumping the advertised build (or image) changes the key
-    and re-enables the offer automatically.
+    A SHA-256 of ``"<MAC>|<build>|<image-fp>"``, so the state file never stores
+    a raw device MAC, and so bumping the advertised build *or* swapping the
+    served image changes the key and re-enables the offer automatically
+    (``image_fp`` is a fingerprint of the image bytes; empty when no image).
     """
-    return hashlib.sha256(f"{mac}|{build}".encode("ascii")).hexdigest()
+    return hashlib.sha256(f"{mac}|{build}|{image_fp}".encode("ascii")).hexdigest()
 
 
 log = logging.getLogger("pure-lounge")
@@ -671,12 +672,22 @@ class Lounge:
     upgrade_state_file: str | None = None
     # Ignore the ledger and advertise to every radio again (manual re-flash).
     readvertise: bool = False
-    # Ledger entries: SHA-256("<MAC>|<build>") so the file never holds a raw
-    # device MAC. Guarded by _lock.
+    # Ledger entries: SHA-256("<MAC>|<build>|<image-fp>") so the file never
+    # holds a raw device MAC. Guarded by _lock.
     _upgraded: set[str] = field(default_factory=set)
     # client source IP -> radio MAC, learned at login/register while an upgrade
     # is advertised. In memory only, never logged. Guarded by _lock.
     _ip_mac: dict[str, str] = field(default_factory=dict)
+    # Fingerprint of the advertised image bytes, folded into the ledger key so a
+    # changed --upgrade-image re-offers even at the same build. Computed once.
+    _upgrade_image_fp: str = field(default="", init=False)
+
+    def __post_init__(self) -> None:
+        self._upgrade_image_fp = (
+            hashlib.sha256(self.software_upgrade_image).hexdigest()[:16]
+            if self.software_upgrade_image is not None
+            else ""
+        )
 
     def station_list(self) -> list[Station]:
         """Return the configured stations, or a single one derived from
@@ -769,7 +780,8 @@ class Lounge:
             mac = self._ip_mac.get(ip)
             if mac is None:
                 return False
-            return _upgrade_token(mac, up["internal_build"]) in self._upgraded
+            token = _upgrade_token(mac, up["internal_build"], self._upgrade_image_fp)
+            return token in self._upgraded
 
     def mark_upgraded(self, ip: str) -> None:
         """Record that the radio at ``ip`` has pulled the advertised build in
@@ -781,7 +793,7 @@ class Lounge:
             mac = self._ip_mac.get(ip)
             if mac is None:
                 return
-            token = _upgrade_token(mac, up["internal_build"])
+            token = _upgrade_token(mac, up["internal_build"], self._upgrade_image_fp)
             if token in self._upgraded:
                 return
             self._upgraded.add(token)
