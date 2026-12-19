@@ -18,8 +18,9 @@ USB-DFU (below); an image you serve yourself can also be delivered **over-the-ai
 from the Lounge server (`--advertise-upgrade`), no cable needed:
 
 - **v10 — the current image.** Telnet root **plus** updated WLAN firmware
-  (9.70.10), a patched `wpa_supplicant` (0.5.11, KRACK/EAPOL fixes) and
-  **over-the-air flashing**. You build it yourself with [`build_dfu.sh`](build_dfu.sh)
+  (9.70.10) and a patched `wpa_supplicant` (0.5.11, KRACK/EAPOL fixes). (OTA is
+  not something the image adds — it is conwy's own built-in flasher, driven by
+  the server; see the delivery note above.) You build it yourself with [`build_dfu.sh`](build_dfu.sh)
   (+ [`build_wlan_image.sh`](build_wlan_image.sh)); its `.bin`/`.dfu` are
   full-flash material and git-ignored, so they are not committed.
 - **v7 — the minimal pre-built image** (`telnetd_image_v7.bin`, tracked here):
