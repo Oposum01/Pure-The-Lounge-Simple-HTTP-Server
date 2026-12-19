@@ -264,7 +264,7 @@ flashing, in [`re/hardware/HARDWARE-ROOT-NOTES.md`](re/hardware/HARDWARE-ROOT-NO
 | SoC / CPU | Frontier Silicon **Chorus 2**, Imagination **META** 1.2 @ 133.9 MHz |
 | OS | Linux 2.4.34.5, busybox 1.2.1, uClibc 0.9.28, GStreamer 0.10 |
 | RAM | 28 MB |
-| Flash | **AT45DB321x** SPI DataFlash; read-only SquashFS root (kernel `squashfs 3.1` driver) |
+| Flash | **AT45DB321x** SPI DataFlash, **32 Mbit** (`0x420000` = 4,325,376 B, 528-byte pages); read-only SquashFS root (kernel `squashfs 3.1` driver) |
 | Wi-Fi | Marvell 88W8686 (GSPI — firmware `gspi8686.bin` + `helper_gspi.bin`) |
 | Display | `/dev/alpha_lcd` over SPI |
 | Buttons | GPIO (`/dev/c2_gpio4..8`), read by `conwy` — not the Linux input subsystem |
