@@ -202,7 +202,13 @@ is running:
 Check with `lsusb` / `dfu-util` and pass `--pid` to match. The telnet and
 WLAN/OTA **v10** images are built from the **`.005` (EU, v5.1a)** base, so they
 carry `0158`; on a `.001` or **`.008` (US, v5.1_US)** radio pass that unit's PID
-(`0141` / `0160`). The `.008` US build enlarged the SQFS partition slot by
+(`0141` / `0160`) — the PID is read from **below** the DFU window (`LDRS`/`NVS`),
+which a window‑only flash never writes, so a radio keeps its original PID
+whichever build you flash. Only the `SQFS` rootfs differs between `.001` and
+`.005` (otherwise the same program — see `re/FIRMWARE-RE-NOTES.md`), so the
+`.005`‑based v10 flashes cleanly onto a `.001`, which then reports that rootfs's
+`conwy` version (`v5.1a`) while still DFU‑enumerating as `0141`. The `.008` US
+build enlarged the SQFS partition slot by
 **94,208 B** (`0x273000` → `0x28A000`), so for a `.008` radio rebuild the image
 from a `.008` dump rather than flashing the `.005`-based one. (The disassembly
 target `re/conwy.app.elf` is the `.008` US build; see `re/FIRMWARE-RE-NOTES.md`.)
