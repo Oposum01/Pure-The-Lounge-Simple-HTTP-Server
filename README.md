@@ -287,10 +287,10 @@ unsigned, so whatever you serve is flashed unchecked).
    into the new firmware.
 4. **You can leave the server running.** The served image is byte-identical for
    every regional variant, and a radio may report a different variant after
-   flashing (a `.001` unit flashed with a `.005`-based image reports `.005` once
-   its new firmware rewrites the stored version), so the server keys the ledger
-   on the image, not the version: it remembers each radio once it has pulled the
-   image in full — it stores a hash of the radio's MAC and the image in
+   flashing (a `.001` unit flashed with a `.005`-based image ends up reporting
+   `.005`), so the server keys the ledger on the image, not the version: it
+   remembers each radio once it has pulled the image in full — it stores a hash
+   of the radio's MAC and the image in
    `--upgrade-state-file` (default `pure_lounge_upgrades.json`, kept next to the
    server script so it is found whatever directory you launch from; never the raw
    MAC) and withholds the offer from that radio afterwards, across restarts too.
