@@ -346,15 +346,21 @@ def _normalize_mac(value: str | bytes | None) -> str | None:
     return hexed if len(hexed) == 12 else None
 
 
-def _upgrade_token(mac: str, build: str, image_fp: str) -> str:
-    """Opaque OTA-ledger key for a (MAC, build, image) triple.
+def _upgrade_token(mac: str, image_fp: str) -> str:
+    """Opaque OTA-ledger key for a (MAC, image) pair.
 
-    A SHA-256 of ``"<MAC>|<build>|<image-fp>"``, so the state file never stores
-    a raw device MAC, and so bumping the advertised build *or* swapping the
-    served image changes the key and re-enables the offer automatically
-    (``image_fp`` is a fingerprint of the image bytes; empty when no image).
+    A SHA-256 of ``"<MAC>|<image-fp>"``, so the state file never stores a raw
+    device MAC, and so swapping the served image (new ``image_fp``) changes the
+    key and re-enables the offer automatically (``image_fp`` is a fingerprint of
+    the image bytes; empty when no image).
+
+    The advertised build is deliberately NOT part of the key: the served image
+    is byte-identical across regional variants, so a radio that reports a
+    different variant after flashing -- e.g. a ``.001`` unit that flips to
+    ``.005`` once the flashed ``.005`` conwy rewrites its build into NVS -- must
+    stay suppressed, not be re-offered the same image under a new build string.
     """
-    return hashlib.sha256(f"{mac}|{build}|{image_fp}".encode("ascii")).hexdigest()
+    return hashlib.sha256(f"{mac}|{image_fp}".encode("ascii")).hexdigest()
 
 
 def _bump_build(version: str | None) -> str | None:
@@ -945,7 +951,7 @@ class Lounge:
             if build is None:
                 return None
             if not self.readvertise:
-                token = _upgrade_token(mac, build, self._upgrade_image_fp)
+                token = _upgrade_token(mac, self._upgrade_image_fp)
                 if token in self._upgraded:
                     return None
             return {**up, "internal_build": build,
@@ -965,7 +971,7 @@ class Lounge:
             build = self._advertised_build_locked(ip)
             if build is None:
                 return
-            token = _upgrade_token(mac, build, self._upgrade_image_fp)
+            token = _upgrade_token(mac, self._upgrade_image_fp)
             if token in self._upgraded:
                 return
             self._upgraded.add(token)

@@ -1145,14 +1145,16 @@ class UpgradeLedgerTests(unittest.TestCase):
         self.assertFalse(self._offered(lg, "192.0.2.1"))  # flashed -> withheld
         self.assertTrue(self._offered(lg, "192.0.2.2"))  # other radio -> offered
 
-    def test_new_build_re_offers(self):
+    def test_build_change_alone_does_not_re_offer(self):
+        # Bumping ONLY the advertised build (same served image) must NOT re-offer:
+        # the ledger keys on (MAC, image), not the build string. A genuinely new
+        # firmware has a different image -> test_new_image_re_offers_at_same_build.
         lg = self._lounge()
         lg.remember_mac("192.0.2.1", "0021E887D63D")
         lg.mark_upgraded("192.0.2.1")
         self.assertFalse(self._offered(lg, "192.0.2.1"))
-        # Changing the advertised build changes the (MAC, build) key -> offered.
         lg.upgrade_build_override = "2.53.1.67.0.0.005"
-        self.assertTrue(self._offered(lg, "192.0.2.1"))
+        self.assertFalse(self._offered(lg, "192.0.2.1"))
 
     def test_new_image_re_offers_at_same_build(self):
         with tempfile.TemporaryDirectory() as d:
@@ -1216,9 +1218,10 @@ class UpgradeLedgerTests(unittest.TestCase):
         lg.remember_mac(ip, "AABBCCDDEEFF")
         self.assertIsNone(lg.upgrade_offer_for(ip))
 
-    def test_auto_ledger_is_per_variant(self):
-        # A flashed .001 radio is suppressed for its .001 build; a .005 radio on
-        # the same server is still offered its own .005 build (different token).
+    def test_auto_ledger_is_per_radio(self):
+        # A flashed radio is suppressed (its MAC+image is in the ledger); a
+        # DIFFERENT radio (other MAC) on the same server is still offered the
+        # same image, because the ledger key includes the MAC.
         lg = self._lounge(auto=True)
         a = "192.0.2.100"
         lg.remember_mac(a, "0021E887D63D")
@@ -1229,6 +1232,21 @@ class UpgradeLedgerTests(unittest.TestCase):
         lg.remember_mac(b, "AABBCCDDEEFF")
         lg.remember_fw(b, "2.53.1.65.0.0.005")
         self.assertTrue(self._offered(lg, b))
+
+    def test_variant_flip_stays_suppressed(self):
+        # The 2026-12-23 regression: a .001 radio flashed with the .005-based
+        # image later REPORTS .005 (the flashed .005 conwy rewrites its build
+        # into NVS). The served image is byte-identical across variants, so the
+        # SAME radio must stay suppressed even though its advertised build flips
+        # .001 -> .005 (the old (MAC, build, image) key wrongly re-offered it).
+        lg = self._lounge(auto=True, image=b"the-v10-image")
+        ip = "192.0.2.100"
+        lg.remember_mac(ip, "0021E887D63D")
+        lg.remember_fw(ip, "2.53.1.65.0.0.001")
+        lg.mark_upgraded(ip)                        # pulled as .001
+        self.assertFalse(self._offered(lg, ip))
+        lg.remember_fw(ip, "2.53.1.65.0.0.005")     # variant flips to .005
+        self.assertFalse(self._offered(lg, ip))     # still suppressed (image key)
 
     def test_no_mac_tracking_when_upgrade_off(self):
         lg = pls.Lounge(radio_url="http://x/live.mp3")  # no software_upgrade

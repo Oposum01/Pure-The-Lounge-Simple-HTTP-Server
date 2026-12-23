@@ -105,14 +105,14 @@ radio never learns about them:
   download and the flash then work end-to-end from this server alone — no USB, no
   patched firmware. Off by default on purpose: the firmware is unsigned, so whatever
   you point `--upgrade-image` at is flashed unchecked. Enable it only to serve an
-  image you built and trust; recovery from a bad flash is USB-DFU. A flash does
-  not change the version the radio reports (it lives in the device's identity
-  store, not the image), so to avoid re-offering the same build in a loop the
-  server **remembers a radio once it has pulled the image in full** (a hash of
-  its MAC, the build and the image, in `--upgrade-state-file` — never the raw
-  MAC) and withholds that offer from it afterwards — you can leave
-  `--advertise-upgrade` on; a new build or image re-offers, `--readvertise`
-  forces it.
+  image you built and trust; recovery from a bad flash is USB-DFU. The served
+  image is the same bytes for every regional variant, and a radio may even report
+  a different variant after flashing, so to avoid re-offering the same image in a
+  loop the server keys on the image, not the version: it **remembers a radio once
+  it has pulled the image in full** (a hash of its MAC and the image, in
+  `--upgrade-state-file` — never the raw MAC) and withholds that offer from it
+  afterwards — you can leave `--advertise-upgrade` on; a byte-different image
+  re-offers, `--readvertise` forces it.
 
 This is not primarily about "telemetry": the radio's outbound traffic is login,
 account/user info, browsing, and fetching adverts/art. The point is to make the
@@ -285,21 +285,22 @@ unsigned, so whatever you serve is flashed unchecked).
    *Settings → check for upgrade*. Accept it; the radio downloads the image, shows
    *"Installation in progress — do not turn off your radio"*, flashes and reboots
    into the new firmware.
-4. **You can leave the server running.** A flash does not change the version the
-   radio reports (it lives in the device's identity store, not the image), so to
-   avoid re-offering the same build in a loop the server remembers each radio once
-   it has pulled the image in full — it stores a hash of the radio's MAC, the
-   build and the image in `--upgrade-state-file` (default
-   `pure_lounge_upgrades.json`, kept next to the server script so it is found
-   whatever directory you launch from; never the raw MAC) and withholds the
-   offer from that radio afterwards, across restarts too. The image is matched by
-   its **contents** (a hash of the bytes), not its file name — rebuild or swap in
-   a byte-different `.dfu` and the radio is offered it again automatically, even
-   if the file keeps the same name and path. Advertising a different build
-   re-offers the same way. A radio is also only offered once it has registered
-   this session (so the server knows its MAC and variant), which is what keeps
-   an already-flashed radio from being briefly re-offered after a server restart
-   before it re-identifies itself. To re-flash the very same build and the
+4. **You can leave the server running.** The served image is byte-identical for
+   every regional variant, and a radio may report a different variant after
+   flashing (a `.001` unit flashed with a `.005`-based image reports `.005` once
+   its new firmware rewrites the stored version), so the server keys the ledger
+   on the image, not the version: it remembers each radio once it has pulled the
+   image in full — it stores a hash of the radio's MAC and the image in
+   `--upgrade-state-file` (default `pure_lounge_upgrades.json`, kept next to the
+   server script so it is found whatever directory you launch from; never the raw
+   MAC) and withholds the offer from that radio afterwards, across restarts too.
+   The image is matched by its **contents** (a hash of the bytes), not its file
+   name — rebuild or swap in a byte-different `.dfu` and the radio is offered it
+   again automatically, even if the file keeps the same name and path; a change
+   to the advertised version string alone does not. A radio is also only offered
+   once it has registered this session (so the server knows its MAC and variant),
+   which is what keeps an already-flashed radio from being briefly re-offered
+   after a server restart before it re-identifies itself. To re-flash the
    byte-identical image, pass `--readvertise` (or clear the state file).
 
 Recovery from a bad flash is USB-DFU
