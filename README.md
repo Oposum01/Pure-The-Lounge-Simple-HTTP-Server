@@ -274,9 +274,13 @@ unsigned, so whatever you serve is flashed unchecked).
      `radio.thelounge.com`, see *Requirements*); its **path**
      (`/firmware/update.dfu` here) is just where the server serves the image —
      pick any path, it need not match the file name on disk.
-   - `--upgrade-build` (default `2.53.1.66.0.0.005`, one above the shipped
-     `2.53.1.65`) is the version advertised so the radio treats the offer as
-     newer.
+   - `--upgrade-build` is the version advertised so the radio treats the offer
+     as newer. Leave it **unset** (the default) and the server derives it per
+     radio from that radio's own reported firmware — one build above it, keeping
+     the radio's `.001` / `.005` / `.008` variant. This matters because a radio
+     only accepts an upgrade of **its own** variant: a `.001` radio rejects a
+     `.005` offer on screen ("no update available"). Pass an explicit version to
+     advertise the same build to every radio instead.
 3. **On the radio:** the offer appears on its own (the radio polls) or via
    *Settings → check for upgrade*. Accept it; the radio downloads the image, shows
    *"Installation in progress — do not turn off your radio"*, flashes and reboots
@@ -291,9 +295,12 @@ unsigned, so whatever you serve is flashed unchecked).
    offer from that radio afterwards, across restarts too. The image is matched by
    its **contents** (a hash of the bytes), not its file name — rebuild or swap in
    a byte-different `.dfu` and the radio is offered it again automatically, even
-   if the file keeps the same name and path. Advertising a higher
-   `--upgrade-build` re-offers the same way. To re-flash the very same build and
-   the byte-identical image, pass `--readvertise` (or clear the state file).
+   if the file keeps the same name and path. Advertising a different build
+   re-offers the same way. A radio is also only offered once it has registered
+   this session (so the server knows its MAC and variant), which is what keeps
+   an already-flashed radio from being briefly re-offered after a server restart
+   before it re-identifies itself. To re-flash the very same build and the
+   byte-identical image, pass `--readvertise` (or clear the state file).
 
 Recovery from a bad flash is USB-DFU
 ([`re/hardware/HARDWARE-ROOT-NOTES.md`](re/hardware/HARDWARE-ROOT-NOTES.md)); NVS

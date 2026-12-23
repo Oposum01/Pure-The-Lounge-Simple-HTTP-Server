@@ -239,6 +239,18 @@ cryptographically signed** (every partition-table entry's signature word is
 `0x00000000`; modified images boot — see
 [`re/hardware/HARDWARE-ROOT-NOTES.md`](hardware/HARDWARE-ROOT-NOTES.md)).
 
+The radio also only *accepts* an offer whose **build variant matches its own**:
+the advertised `InternalBuild` must carry the same trailing `.001` / `.005` /
+`.008` suffix the radio runs, otherwise it shows "no update available" on screen
+even though the number is higher (live-confirmed: a `2.53.1.65.0.0.001` radio
+rejects a `…66.0.0.005` offer but accepts `…66.0.0.001`; a `…005` radio accepts
+`…66.0.0.005`). It is only the version *string* it compares — the served image
+bytes are the same — so to offer a `.001` radio a `.005`-based image, advertise a
+`.001` build string over it. The replacement server therefore advertises per
+radio by default, deriving the build from the version each radio reports at
+`X_RegisterDevice` (one above it, variant kept); see `pure_lounge_server.py`
+(`_bump_build`, `upgrade_offer_for`).
+
 The replacement server returns an **empty** upgrade list by default (no offer),
 but on request it can advertise and serve a real over-the-air update
 (`--advertise-upgrade` / `--upgrade-image`): offer, download and flash then work

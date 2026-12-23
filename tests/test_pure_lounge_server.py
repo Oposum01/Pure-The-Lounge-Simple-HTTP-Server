@@ -1100,13 +1100,20 @@ class UpgradeLedgerTests(unittest.TestCase):
 
     BUILD = "2.53.1.66.0.0.005"
 
-    def _lounge(self, state_file=None, readvertise=False, build=None, image=None):
+    def _lounge(self, state_file=None, readvertise=False, build=None, image=None,
+                auto=False):
+        # These ledger-mechanism tests pin an explicit advertised build
+        # (upgrade_build_override) so the ledger is exercised independently of
+        # per-radio variant derivation. auto=True leaves the override off
+        # (--upgrade-build unset), so the advertised build is derived from each
+        # radio's registered firmware variant instead (remember_fw).
+        override = None if auto else (build or self.BUILD)
         return pls.Lounge(
             radio_url="http://x/live.mp3",
             software_upgrade={
-                "internal_build": build or self.BUILD,
-                "build_number": build or self.BUILD,
-                "user_version": build or self.BUILD,
+                "internal_build": override or "",
+                "build_number": override or "",
+                "user_version": override or "",
                 "level": "1",
                 "url": "http://radio.thelounge.com/fw/u.dfu",
                 "description": "Firmware update",
@@ -1114,63 +1121,114 @@ class UpgradeLedgerTests(unittest.TestCase):
             software_upgrade_image=image,
             upgrade_state_file=state_file,
             readvertise=readvertise,
+            upgrade_build_override=override,
         )
+
+    def _offered(self, lg, ip):
+        """Whether the server would advertise an upgrade to the radio at ``ip``
+        (the offer dict is non-None)."""
+        return lg.upgrade_offer_for(ip) is not None
 
     def test_offered_until_download_then_withheld(self):
         lg = self._lounge()
-        ip = "192.168.0.50"
+        ip = "192.0.2.50"
         lg.remember_mac(ip, "0021E887D63D")
-        self.assertFalse(lg.upgrade_suppressed(ip))  # before the download
+        self.assertTrue(self._offered(lg, ip))  # before the download
         lg.mark_upgraded(ip)
-        self.assertTrue(lg.upgrade_suppressed(ip))  # after a full download
+        self.assertFalse(self._offered(lg, ip))  # after a full download
 
     def test_other_radio_still_offered(self):
         lg = self._lounge()
-        lg.remember_mac("10.0.0.1", "AAAAAAAAAAAA")
-        lg.mark_upgraded("10.0.0.1")
-        lg.remember_mac("10.0.0.2", "BBBBBBBBBBBB")
-        self.assertTrue(lg.upgrade_suppressed("10.0.0.1"))
-        self.assertFalse(lg.upgrade_suppressed("10.0.0.2"))
+        lg.remember_mac("192.0.2.1", "AAAAAAAAAAAA")
+        lg.mark_upgraded("192.0.2.1")
+        lg.remember_mac("192.0.2.2", "BBBBBBBBBBBB")
+        self.assertFalse(self._offered(lg, "192.0.2.1"))  # flashed -> withheld
+        self.assertTrue(self._offered(lg, "192.0.2.2"))  # other radio -> offered
 
     def test_new_build_re_offers(self):
         lg = self._lounge()
-        lg.remember_mac("1.1.1.1", "0021E887D63D")
-        lg.mark_upgraded("1.1.1.1")
-        self.assertTrue(lg.upgrade_suppressed("1.1.1.1"))
-        # Bumping the advertised build changes the (MAC, build) key -> offered.
-        lg.software_upgrade = {
-            **lg.software_upgrade,
-            "internal_build": "2.53.1.67.0.0.005",
-        }
-        self.assertFalse(lg.upgrade_suppressed("1.1.1.1"))
+        lg.remember_mac("192.0.2.1", "0021E887D63D")
+        lg.mark_upgraded("192.0.2.1")
+        self.assertFalse(self._offered(lg, "192.0.2.1"))
+        # Changing the advertised build changes the (MAC, build) key -> offered.
+        lg.upgrade_build_override = "2.53.1.67.0.0.005"
+        self.assertTrue(self._offered(lg, "192.0.2.1"))
 
     def test_new_image_re_offers_at_same_build(self):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "ledger.json")
             lg = self._lounge(state_file=path, image=b"image-A")
-            lg.remember_mac("1.1.1.1", "0021E887D63D")
-            lg.mark_upgraded("1.1.1.1")
-            self.assertTrue(lg.upgrade_suppressed("1.1.1.1"))
+            lg.remember_mac("192.0.2.1", "0021E887D63D")
+            lg.mark_upgraded("192.0.2.1")
+            self.assertFalse(self._offered(lg, "192.0.2.1"))
             # Same build, but a different served image -> different key -> the
             # offer comes back without touching --upgrade-build.
             lg2 = self._lounge(state_file=path, image=b"image-B")
             lg2.load_upgraded()
-            lg2.remember_mac("1.1.1.1", "0021E887D63D")
-            self.assertFalse(lg2.upgrade_suppressed("1.1.1.1"))
+            lg2.remember_mac("192.0.2.1", "0021E887D63D")
+            self.assertTrue(self._offered(lg2, "192.0.2.1"))
             # The original image is still remembered (not re-offered).
             lg3 = self._lounge(state_file=path, image=b"image-A")
             lg3.load_upgraded()
-            lg3.remember_mac("1.1.1.1", "0021E887D63D")
-            self.assertTrue(lg3.upgrade_suppressed("1.1.1.1"))
+            lg3.remember_mac("192.0.2.1", "0021E887D63D")
+            self.assertFalse(self._offered(lg3, "192.0.2.1"))
 
     def test_readvertise_always_offers(self):
         lg = self._lounge(readvertise=True)
-        lg.remember_mac("1.1.1.1", "0021E887D63D")
-        lg.mark_upgraded("1.1.1.1")
-        self.assertFalse(lg.upgrade_suppressed("1.1.1.1"))
+        lg.remember_mac("192.0.2.1", "0021E887D63D")
+        lg.mark_upgraded("192.0.2.1")
+        self.assertTrue(self._offered(lg, "192.0.2.1"))
 
-    def test_unknown_ip_is_offered(self):
-        self.assertFalse(self._lounge().upgrade_suppressed("9.9.9.9"))
+    def test_unknown_radio_not_offered(self):
+        # A radio we have not identified (no MAC from a register/login this
+        # session — e.g. right after a restart, before it re-registers) is NOT
+        # offered: the ledger cannot be consulted, so an already-flashed radio
+        # must not be re-offered. This is the restart-window fix.
+        lg = self._lounge()
+        self.assertFalse(self._offered(lg, "192.0.2.9"))
+
+    # -- AUTO mode: advertise each radio a build of its own variant -----------
+    def test_auto_variant_matches_radio_001(self):
+        lg = self._lounge(auto=True)
+        ip = "192.0.2.100"
+        lg.remember_mac(ip, "0021E887D63D")
+        lg.remember_fw(ip, "2.53.1.65.0.0.001")
+        offer = lg.upgrade_offer_for(ip)
+        self.assertIsNotNone(offer)
+        for key in ("internal_build", "build_number", "user_version"):
+            self.assertEqual(offer[key], "2.53.1.66.0.0.001")
+
+    def test_auto_variant_matches_radio_005(self):
+        lg = self._lounge(auto=True)
+        ip = "192.0.2.140"
+        lg.remember_mac(ip, "AABBCCDDEEFF")
+        lg.remember_fw(ip, "2.53.1.65.0.0.005")
+        self.assertEqual(
+            lg.upgrade_offer_for(ip)["internal_build"], "2.53.1.66.0.0.005"
+        )
+
+    def test_auto_variant_requires_registration(self):
+        # MAC known (e.g. a login after a restart) but no registered version:
+        # the variant is unknown, so AUTO mode makes no offer until the radio
+        # re-registers.
+        lg = self._lounge(auto=True)
+        ip = "192.0.2.140"
+        lg.remember_mac(ip, "AABBCCDDEEFF")
+        self.assertIsNone(lg.upgrade_offer_for(ip))
+
+    def test_auto_ledger_is_per_variant(self):
+        # A flashed .001 radio is suppressed for its .001 build; a .005 radio on
+        # the same server is still offered its own .005 build (different token).
+        lg = self._lounge(auto=True)
+        a = "192.0.2.100"
+        lg.remember_mac(a, "0021E887D63D")
+        lg.remember_fw(a, "2.53.1.65.0.0.001")
+        lg.mark_upgraded(a)
+        self.assertFalse(self._offered(lg, a))
+        b = "192.0.2.140"
+        lg.remember_mac(b, "AABBCCDDEEFF")
+        lg.remember_fw(b, "2.53.1.65.0.0.005")
+        self.assertTrue(self._offered(lg, b))
 
     def test_no_mac_tracking_when_upgrade_off(self):
         lg = pls.Lounge(radio_url="http://x/live.mp3")  # no software_upgrade
@@ -1192,7 +1250,7 @@ class UpgradeLedgerTests(unittest.TestCase):
             lg2 = self._lounge(state_file=path)
             lg2.load_upgraded()
             lg2.remember_mac("1.1.1.1", "0021E887D63D")
-            self.assertTrue(lg2.upgrade_suppressed("1.1.1.1"))
+            self.assertFalse(self._offered(lg2, "1.1.1.1"))
 
     def test_resolve_state_file_anchors_to_script_dir(self):
         here = os.path.dirname(os.path.abspath(pls.__file__))
@@ -1226,7 +1284,7 @@ class UpgradeLedgerHTTPTests(unittest.TestCase):
     IMAGE = b"PURE-DFU-IMAGE-" * 200  # ~3 KB stand-in for the real .dfu
     URL = "http://radio.thelounge.com/fw/update.dfu"
 
-    def _start(self, state_file, readvertise=False):
+    def _start(self, state_file, readvertise=False, auto=False):
         lounge = pls.Lounge(
             radio_url="http://x/live.mp3",
             software_upgrade={
@@ -1240,6 +1298,11 @@ class UpgradeLedgerHTTPTests(unittest.TestCase):
             software_upgrade_image=self.IMAGE,
             upgrade_state_file=state_file,
             readvertise=readvertise,
+            # By default pin the advertised build (explicit override): this suite
+            # exercises the download/ledger flow over HTTP with a login (which
+            # carries no firmware version). auto=True leaves the override off so
+            # the advertised build is derived from the radio's registered variant.
+            upgrade_build_override=None if auto else self.BUILD,
         )
         lounge.load_upgraded()
         httpd = pls.build_server(lounge, "127.0.0.1", 0)
@@ -1248,6 +1311,24 @@ class UpgradeLedgerHTTPTests(unittest.TestCase):
         self.addCleanup(httpd.server_close)
         self.addCleanup(httpd.shutdown)
         return port
+
+    def _register(self, port, device_object):
+        return self._req(
+            port,
+            "POST",
+            "/radioportal/content.cds",
+            body=f"action=X_RegisterDevice&pure:DeviceObject={device_object}"
+            "&pure:PV=2",
+        )
+
+    def _upgrade_list(self, port):
+        _, data = self._req(
+            port,
+            "GET",
+            "/radioportal/content.cds"
+            "?action=X_GetSoftwareUpgradeList&pure:SwBuild=64",
+        )
+        return data
 
     def _req(self, port, method, path, body=None):
         conn = HTTPConnection("127.0.0.1", port, timeout=5)
@@ -1319,6 +1400,23 @@ class UpgradeLedgerHTTPTests(unittest.TestCase):
             port2 = self._start(state, readvertise=True)
             self._login(port2)
             self.assertTrue(self._offered(port2))  # ledger ignored
+
+    def test_auto_mode_offers_registered_variant_over_http(self):
+        # End-to-end AUTO mode: a .001 radio registers (DeviceObject carries its
+        # version), then its MAC-less upgrade poll is answered with a .001 build
+        # (one above its own), NOT the .005 default — which a .001 radio would
+        # reject on screen. Proves register -> remember_fw -> variant offer.
+        with tempfile.TemporaryDirectory() as d:
+            state = os.path.join(d, "ledger.json")
+            port = self._start(state, auto=True)
+            # Before registering, the radio is unidentified -> no offer.
+            self.assertNotIn(b"SoftwareUpgrade ", self._upgrade_list(port))
+            self._register(
+                port, make_device_object(DEVICE_MAC, build=b"2.53.1.65.0.0.001")
+            )
+            data = self._upgrade_list(port)
+            self.assertIn(b'InternalBuild="2.53.1.66.0.0.001"', data)
+            self.assertNotIn(b"2.53.1.66.0.0.005", data)  # not the .005 default
 
 
 if __name__ == "__main__":

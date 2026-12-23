@@ -357,6 +357,28 @@ def _upgrade_token(mac: str, build: str, image_fp: str) -> str:
     return hashlib.sha256(f"{mac}|{build}|{image_fp}".encode("ascii")).hexdigest()
 
 
+def _bump_build(version: str | None) -> str | None:
+    """The build to advertise to a radio running firmware ``version``.
+
+    The radio only shows an upgrade whose build is strictly newer AND of its
+    own variant: a ``.001`` radio rejects a ``.005`` offer ("no update
+    available") even though the number is higher (live-confirmed). So we take
+    the radio's reported version, bump its 4th dotted field by one, and keep
+    everything else -- crucially the trailing ``.001`` / ``.005`` / ``.008``
+    variant. ``2.53.1.65.0.0.001`` -> ``2.53.1.66.0.0.001``; ``...005`` ->
+    ``...66.0.0.005`` (identical to the historic default, so a radio already in
+    the ledger under that build stays suppressed). ``None`` if the version is
+    missing or not in the expected dotted form (then the radio is not offered).
+    """
+    if not version:
+        return None
+    parts = version.split(".")
+    if len(parts) < 4 or not parts[3].isdigit():
+        return None
+    parts[3] = str(int(parts[3]) + 1)
+    return ".".join(parts)
+
+
 def _resolve_state_file(path: str | None) -> str | None:
     """Resolve the OTA ledger path.
 
@@ -716,12 +738,23 @@ class Lounge:
     upgrade_state_file: str | None = None
     # Ignore the ledger and advertise to every radio again (manual re-flash).
     readvertise: bool = False
+    # Explicit build to advertise (--upgrade-build). None -> AUTO: derive each
+    # radio's advertised build from its own registered firmware version (see
+    # _bump_build), so a .001 radio is offered a .001 build it accepts and a
+    # .005 radio a .005 one. An explicit value is advertised to every radio as
+    # given (legacy behaviour / manual override).
+    upgrade_build_override: str | None = None
     # Ledger entries: SHA-256("<MAC>|<build>|<image-fp>") so the file never
     # holds a raw device MAC. Guarded by _lock.
     _upgraded: set[str] = field(default_factory=set)
     # client source IP -> radio MAC, learned at login/register while an upgrade
     # is advertised. In memory only, never logged. Guarded by _lock.
     _ip_mac: dict[str, str] = field(default_factory=dict)
+    # client source IP -> registered firmware version (e.g. "2.53.1.65.0.0.001"),
+    # learned at X_RegisterDevice while an upgrade is advertised. Picks the
+    # per-radio advertised variant in AUTO mode. In memory only, never logged.
+    # Guarded by _lock.
+    _ip_fw: dict[str, str] = field(default_factory=dict)
     # Fingerprint of the advertised image bytes, folded into the ledger key so a
     # changed --upgrade-image re-offers even at the same build. Computed once.
     _upgrade_image_fp: str = field(default="", init=False)
@@ -813,6 +846,18 @@ class Lounge:
         with self._lock:
             self._ip_mac[ip] = mac
 
+    def remember_fw(self, ip: str, version: str | None) -> None:
+        """Record the firmware version a radio reported at X_RegisterDevice, so
+        the MAC-less upgrade polls from the same IP can be offered a build of
+        that radio's own variant (AUTO mode; see _bump_build).
+
+        Only kept while an upgrade is advertised; in memory only, never logged.
+        """
+        if version is None or self.software_upgrade is None:
+            return
+        with self._lock:
+            self._ip_fw[ip] = version
+
     # -- per-radio register/session state (keyed by MAC) --------------------
     def _radio_state(self, mac: str | None) -> _RadioState:
         """This radio's register/session state (created on first use). Caller
@@ -867,23 +912,49 @@ class Lounge:
         with self._lock:
             self._radio_state(self._mac_by_ip.get(ip)).locked = True
 
-    def upgrade_suppressed(self, ip: str) -> bool:
-        """True if the radio at ``ip`` has already pulled the advertised build
-        in full, so the offer should be withheld. ``--readvertise`` overrides
-        this (always offer)."""
+    def _advertised_build_locked(self, ip: str) -> str | None:
+        """The build string to advertise to the radio at ``ip``. An explicit
+        --upgrade-build wins; otherwise AUTO mode derives it from the radio's
+        registered firmware variant (see _bump_build). ``None`` when AUTO mode
+        has not seen this radio register (so its variant is unknown) -> caller
+        must not offer. Caller holds ``_lock``."""
+        if self.upgrade_build_override is not None:
+            return self.upgrade_build_override
+        return _bump_build(self._ip_fw.get(ip))
+
+    def upgrade_offer_for(self, ip: str) -> dict[str, str] | None:
+        """The ``<SoftwareUpgrade>`` dict to advertise to the radio at ``ip``,
+        or ``None`` to advertise no update.
+
+        ``None`` when: no upgrade is configured; the radio is unidentified
+        (no MAC known from a register/login this session -- e.g. right after a
+        restart, before it re-registers); its advertised variant can't be
+        determined (AUTO mode, not seen register); or it has already pulled this
+        exact build (ledger), unless ``--readvertise``. Requiring a known MAC is
+        what keeps a just-restarted server from re-offering a build to a radio
+        that already flashed it before the radio re-identifies itself.
+        """
         up = self.software_upgrade
-        if up is None or self.readvertise:
-            return False
+        if up is None:
+            return None
         with self._lock:
             mac = self._ip_mac.get(ip)
             if mac is None:
-                return False
-            token = _upgrade_token(mac, up["internal_build"], self._upgrade_image_fp)
-            return token in self._upgraded
+                return None
+            build = self._advertised_build_locked(ip)
+            if build is None:
+                return None
+            if not self.readvertise:
+                token = _upgrade_token(mac, build, self._upgrade_image_fp)
+                if token in self._upgraded:
+                    return None
+            return {**up, "internal_build": build,
+                    "build_number": build, "user_version": build}
 
     def mark_upgraded(self, ip: str) -> None:
-        """Record that the radio at ``ip`` has pulled the advertised build in
-        full; persisted so it is not re-offered, across restarts too."""
+        """Record that the radio at ``ip`` has pulled the build it was offered
+        in full; persisted so it is not re-offered, across restarts too. Uses
+        the same per-radio build as the offer, so the ledger key matches."""
         up = self.software_upgrade
         if up is None:
             return
@@ -891,7 +962,10 @@ class Lounge:
             mac = self._ip_mac.get(ip)
             if mac is None:
                 return
-            token = _upgrade_token(mac, up["internal_build"], self._upgrade_image_fp)
+            build = self._advertised_build_locked(ip)
+            if build is None:
+                return
+            token = _upgrade_token(mac, build, self._upgrade_image_fp)
             if token in self._upgraded:
                 return
             self._upgraded.add(token)
@@ -900,7 +974,7 @@ class Lounge:
         log.info(
             "radio pulled the full image; build %s will not be offered to it "
             "again (use --readvertise, or clear %s, to re-offer)",
-            up["internal_build"],
+            build,
             self.upgrade_state_file or "the in-memory ledger",
         )
 
@@ -1370,7 +1444,7 @@ class PureHandler(BaseHTTPRequestHandler):
         response_inner = f"<pure:Response>{SESSION_KEY}</pure:Response>"
         if action == "X_RegisterDevice":
             device_object = _first(form, "pure:DeviceObject")
-            self._log_firmware(device_object)
+            fw_version = self._log_firmware(device_object)
             mac = _device_mac(device_object)
             mac_key = _normalize_mac(mac)
             # Tie this radio's IP to its MAC (from the DeviceObject): for the OTA
@@ -1379,6 +1453,9 @@ class PureHandler(BaseHTTPRequestHandler):
             # second radio never clobbers this one's rotation/lock or session key.
             self.lounge.remember_mac(self.client_address[0], mac_key)
             self.lounge.note_session_mac(self.client_address[0], mac_key)
+            # Remember the firmware variant too, so the radio's MAC-less upgrade
+            # polls are offered a build of its OWN variant (AUTO mode).
+            self.lounge.remember_fw(self.client_address[0], fw_version)
             # The register validator accepts a non-empty NetworkId, but the
             # register *success* path also decrypts the Response blob under
             # the register key and copies decrypted-plaintext[0:0x20] onto
@@ -1703,11 +1780,7 @@ class PureHandler(BaseHTTPRequestHandler):
             # update. Time is rendered in the zone the radio asked for.
             tz = _first(qs, "pure:Timezone") or _first(qs, "Timezone") or None
             now = _lounge_time(tz)
-            offer = (
-                None
-                if self.lounge.upgrade_suppressed(self.client_address[0])
-                else self.lounge.software_upgrade
-            )
+            offer = self.lounge.upgrade_offer_for(self.client_address[0])
             config = (
                 '&lt;Entry Key="StatusUpdateInterval" Value="10" UpdateID="1" /&gt;'
             )
@@ -1771,11 +1844,7 @@ class PureHandler(BaseHTTPRequestHandler):
             # (InternalBuild / BuildNumber / Version / Url) is present; with no
             # upgrade (or one suppressed by the ledger) the empty element is the
             # byte-for-byte "no update" answer. No separate update host exists.
-            sw = (
-                None
-                if self.lounge.upgrade_suppressed(self.client_address[0])
-                else self.lounge.software_upgrade
-            )
+            sw = self.lounge.upgrade_offer_for(self.client_address[0])
             self._xml(soap(action, software_upgrades(sw)))
             return
 
@@ -2238,9 +2307,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--upgrade-build",
         metavar="VER",
-        default="2.53.1.66.0.0.005",
-        help="Version to advertise when --advertise-upgrade is set "
-        "(default: %(default)s, one build above the shipped 2.53.1.65).",
+        default=None,
+        help="Version to advertise when --advertise-upgrade is set. Default "
+        "(unset): AUTO -- derive each radio's build from its own registered "
+        "firmware variant (a .001 radio is offered a .001 build, a .005 radio a "
+        ".005 one, etc.; one build above what it reports). A radio only accepts "
+        "an upgrade of its own variant, so AUTO is almost always what you want; "
+        "pass an explicit version to advertise the same build to every radio.",
     )
     parser.add_argument(
         "--upgrade-url",
@@ -2331,22 +2404,27 @@ def main(argv: list[str] | None = None) -> int:
     upgrade_image: bytes | None = None
     state_file: str | None = None
     if args.advertise_upgrade:
+        # In AUTO mode (no --upgrade-build) the build fields are a placeholder:
+        # upgrade_offer_for() overrides them per radio with that radio's own
+        # variant. An explicit --upgrade-build is advertised to every radio.
+        build_field = args.upgrade_build or ""
         upgrade = {
-            "internal_build": args.upgrade_build,
-            "build_number": args.upgrade_build,
-            "user_version": args.upgrade_build,
+            "internal_build": build_field,
+            "build_number": build_field,
+            "user_version": build_field,
             "level": "1",
             "url": args.upgrade_url,
             "description": "Firmware update",
         }
         state_file = _resolve_state_file(args.upgrade_state_file)
         log.warning(
-            "ADVERTISING firmware upgrade %s (url=%s) as <SoftwareUpgrade/> "
+            "ADVERTISING firmware upgrade (build: %s, url=%s) as <SoftwareUpgrade/> "
             "attributes -- the form proven to make the radio show an update offer. "
             "Once a radio pulls the full image it is remembered (ledger: %s) and "
-            "not offered this build again, so there is no re-flash loop and no need "
+            "not offered that build again, so there is no re-flash loop and no need "
             "to stop the server; use --readvertise to offer it again.",
-            args.upgrade_build,
+            args.upgrade_build
+            or "AUTO (per-radio variant, one above each radio's reported build)",
             args.upgrade_url or "(none)",
             state_file or "in-memory (resets on restart)",
         )
@@ -2383,6 +2461,7 @@ def main(argv: list[str] | None = None) -> int:
         software_upgrade_image=upgrade_image,
         upgrade_state_file=state_file,
         readvertise=args.readvertise,
+        upgrade_build_override=args.upgrade_build,
     )
     lounge.load_upgraded()
     if not stations and not args.radio_url.strip():
