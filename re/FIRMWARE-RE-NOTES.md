@@ -35,7 +35,12 @@ copies the version string into the identity struct: 001 copies
 `"2.53.1.65.001 v5.1"`, 005 copies `"2.53.1.65.005 v5.1a"`. The rest of the
 ~305 k instructions and the whole string table are identical, so the login
 protocol is the same on every build (005 and 008 share the login validator).
-Builds are told apart on the wire by the build hash in `DeviceObject`.
+Builds are told apart on the wire by the build hash in `DeviceObject`. On the
+flash the images likewise differ only in the `SQFS` rootfs (loader, kernel,
+partition table and `FREE` are byte‑identical between `.001` and `.005`), and
+the DFU product ID is held below the DFU window, so the `.005`‑based v10 image
+flashes cleanly onto a `.001` radio and it keeps enumerating as `0141` — see
+[`hardware/HARDWARE-ROOT-NOTES.md`](hardware/HARDWARE-ROOT-NOTES.md).
 
 The vendor's v5.1 updater is gone (host `drive.aqipa.com` is NXDOMAIN, no
 archived binaries), so **no firmware newer than v5.1 exists** (no v5.2). The
