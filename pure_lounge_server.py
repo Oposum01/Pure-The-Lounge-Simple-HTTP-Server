@@ -608,6 +608,36 @@ class Station:
     url: str
 
 
+# Per-radio register/session crypto state is keyed by the radio's MAC on the
+# Lounge (see _RadioState). With more than one radio the register-key
+# rotation/lock and the installed session key must NOT be shared, or a second
+# radio clobbers the first's state (its register blob then verifies under the
+# wrong candidate and it re-registers forever). The MAC is the radio's true
+# identity, carried in the request payload (X_RegisterDevice's encrypted
+# DeviceObject, X_Login's cleartext pure:MAC), so it survives a DHCP IP change
+# and never collapses two radios behind one proxy/NAT IP — which a transport-IP
+# key would. The MAC-less GET polls are routed back to a MAC via _mac_by_ip
+# (see note_session_mac). `""` is a shared fallback bucket, used only when a
+# request's MAC cannot be determined.
+_DEFAULT_RADIO = ""
+
+
+@dataclass
+class _RadioState:
+    """Register/session crypto state for one radio (keyed by MAC on the Lounge)."""
+
+    # Session key K handed out in this radio's latest X_RegisterDevice reply
+    # (plaintext [0:0x20] of the crafted Response); the radio may store it at
+    # session+0x1924. Used as a candidate when detecting the live login key.
+    portal_key: bytes | None = None
+    # Register Response blob key-candidate rotation (LOUNGE_KEY, device MAC,
+    # --register-key overrides, "50501212"): advance one per register request
+    # until one verifies, then lock it once the radio is past the login.
+    register_key_idx: int = 0
+    active_key_idx: int = 0
+    locked: bool = False
+
+
 @dataclass
 class Lounge:
     """Configuration and shared state for the whole service.
@@ -660,24 +690,22 @@ class Lounge:
     # Firmware versions already reported by the radio, so the "recognised radio"
     # log line is emitted once per build rather than on every register retry.
     _device_versions: set[str] = field(default_factory=set)
-    # Session key K handed out in the latest X_RegisterDevice reply (plaintext
-    # [0:0x20] of the crafted Response); the radio may store it at
-    # session+0x1924. Used as a candidate when detecting the live login key.
+    # Per-radio register/session crypto state (session key, register-key
+    # rotation and lock), keyed by MAC so two radios never share one slot — see
+    # _RadioState. The fresh-boot KDF gives LOUNGE_KEY, but once a radio has
+    # registered it writes a "mac_<MAC>" portal record to its NVS and the
+    # session loader overwrites session+0x1718 with the MAC string (observed
+    # live: the 2026-12-15 00:57 run worked under LOUNGE_KEY, the 01:00 run only
+    # under the MAC), so each radio needs its own rotation and lock. A register
+    # blob that fails to decrypt is ignored, +0x1924 keeps stale residue and the
+    # login loops; once any polling request arrives the radio is past the login,
+    # so the candidate in use verified — lock it. Guarded by _lock.
+    _radio_states: dict[str, _RadioState] = field(default_factory=dict)
+    # Source IP -> last-seen MAC: the bridge that routes the MAC-less GET polls
+    # (simple.cds/content.cds) back to the right radio's state. Populated from
+    # every register/login (which carry the MAC). In memory only, never logged.
     # Guarded by _lock.
-    _portal_key: bytes | None = None
-    # Rotation state for the register Response blob's key candidates: the
-    # fresh-boot KDF gives LOUNGE_KEY, but once a radio has registered once it
-    # writes a "mac_<MAC>" portal record to its NVS and the session loader
-    # overwrites session+0x1718 with the MAC string (observed live: the
-    # 2026-12-15 00:57 run worked under LOUNGE_KEY, the 01:00 run only under the
-    # MAC). Rotate one candidate per register request until one verifies; a
-    # register blob that fails to decrypt is ignored, +0x1924 keeps stale
-    # residue and the login loops. Once any polling request arrives the radio
-    # is past the login, so the candidate in use verified — lock it.
-    # Guarded by _lock.
-    _register_key_idx: int = 0
-    _active_key_idx: int = 0
-    _portal_key_locked: bool = False
+    _mac_by_ip: dict[str, str] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
     # --- OTA upgrade ledger ------------------------------------------------
     # Path of the JSON file that remembers which radios already pulled the
@@ -784,6 +812,60 @@ class Lounge:
             return
         with self._lock:
             self._ip_mac[ip] = mac
+
+    # -- per-radio register/session state (keyed by MAC) --------------------
+    def _radio_state(self, mac: str | None) -> _RadioState:
+        """This radio's register/session state (created on first use). Caller
+        must hold ``_lock``. Keyed by MAC; ``mac is None`` -> the shared
+        fallback bucket, used only when a request's MAC cannot be determined."""
+        key = mac or _DEFAULT_RADIO
+        st = self._radio_states.get(key)
+        if st is None:
+            st = _RadioState()
+            self._radio_states[key] = st
+        return st
+
+    def note_session_mac(self, ip: str, mac: str | None) -> None:
+        """Record the IP->MAC bridge used to route the MAC-less GET polls back
+        to a radio. Always on (independent of the OTA ledger's _ip_mac). Never
+        logged."""
+        if mac is None:
+            return
+        with self._lock:
+            self._mac_by_ip[ip] = mac
+
+    def register_key_index(self, mac: str | None, ncandidates: int) -> int:
+        """Pick this radio's register-key candidate index, advancing its own
+        rotation unless it is locked. Per radio (by MAC), so two radios never
+        share a rotation cursor or lock."""
+        with self._lock:
+            st = self._radio_state(mac)
+            if st.locked:
+                idx = st.active_key_idx % ncandidates
+            else:
+                idx = st.register_key_idx % ncandidates
+                st.register_key_idx = (idx + 1) % ncandidates
+            st.active_key_idx = idx
+            return idx
+
+    def install_portal_key(self, mac: str | None, key: bytes) -> None:
+        """Record the session key handed out in this radio's register reply."""
+        with self._lock:
+            self._radio_state(mac).portal_key = key
+
+    def portal_key_for_mac(self, mac: str | None) -> bytes | None:
+        """The session key last installed for this radio (or ``None``)."""
+        with self._lock:
+            st = self._radio_states.get(mac or _DEFAULT_RADIO)
+            return st.portal_key if st else None
+
+    def lock_register_key_for_ip(self, ip: str) -> None:
+        """Lock the register-key candidate for the radio polling from ``ip`` (it
+        is past the login, so its candidate verified). Routed by IP because the
+        polls carry no MAC; the IP->MAC bridge (note_session_mac) maps it back
+        to the radio, falling back to the shared bucket if the IP is unseen."""
+        with self._lock:
+            self._radio_state(self._mac_by_ip.get(ip)).locked = True
 
     def upgrade_suppressed(self, ip: str) -> bool:
         """True if the radio at ``ip`` has already pulled the advertised build
@@ -1157,8 +1239,7 @@ class PureHandler(BaseHTTPRequestHandler):
             "/radioportal/content.cds",
             "/radioportal/simple.cds",
         ):
-            with self.lounge._lock:
-                self.lounge._portal_key_locked = True
+            self.lounge.lock_register_key_for_ip(self.client_address[0])
 
         # The post-login polling API lives under content.cds.
         if method in ("GET", "HEAD") and path == "/radioportal/content.cds":
@@ -1290,11 +1371,14 @@ class PureHandler(BaseHTTPRequestHandler):
         if action == "X_RegisterDevice":
             device_object = _first(form, "pure:DeviceObject")
             self._log_firmware(device_object)
-            # Tie this radio's IP to its MAC (from the DeviceObject) for the OTA
-            # ledger, in case it never sends a pure:MAC login field.
-            self.lounge.remember_mac(
-                self.client_address[0], _normalize_mac(_device_mac(device_object))
-            )
+            mac = _device_mac(device_object)
+            mac_key = _normalize_mac(mac)
+            # Tie this radio's IP to its MAC (from the DeviceObject): for the OTA
+            # ledger, and — via note_session_mac — as the bridge that routes this
+            # radio's later MAC-less GET polls back to its per-MAC state, so a
+            # second radio never clobbers this one's rotation/lock or session key.
+            self.lounge.remember_mac(self.client_address[0], mac_key)
+            self.lounge.note_session_mac(self.client_address[0], mac_key)
             # The register validator accepts a non-empty NetworkId, but the
             # register *success* path also decrypts the Response blob under
             # the register key and copies decrypted-plaintext[0:0x20] onto
@@ -1308,7 +1392,6 @@ class PureHandler(BaseHTTPRequestHandler):
             # registered radio's "mac_<MAC>" NVS record overrides
             # session+0x1718 — observed live 2026-12-15), then any
             # --register-key overrides, then "50501212".
-            mac = _device_mac(device_object)
             candidates = tuple(
                 dict.fromkeys(
                     [
@@ -1323,14 +1406,8 @@ class PureHandler(BaseHTTPRequestHandler):
                     ]
                 )
             )
-            with self.lounge._lock:
-                if self.lounge._portal_key_locked:
-                    idx = self.lounge._active_key_idx % len(candidates)
-                else:
-                    idx = self.lounge._register_key_idx % len(candidates)
-                    self.lounge._register_key_idx = (idx + 1) % len(candidates)
-                self.lounge._active_key_idx = idx
-                register_key = candidates[idx]
+            idx = self.lounge.register_key_index(mac_key, len(candidates))
+            register_key = candidates[idx]
             register_key_label = (
                 "LOUNGE_KEY"
                 if register_key == REGISTER_KEY
@@ -1344,14 +1421,11 @@ class PureHandler(BaseHTTPRequestHandler):
                     )
                 )
             )
-            with self.lounge._lock:
-                # The session key must not contain '&' (0x26): the firmware
-                # splits the decrypted plaintext at '&', so a key byte of '&'
-                # would corrupt the part1/part2 split. URL-safe base64 avoids it.
-                self.lounge._portal_key = base64.urlsafe_b64encode(
-                    os.urandom(24)
-                ).rstrip(b"=")[:32]
-                portal_key = self.lounge._portal_key
+            # The session key must not contain '&' (0x26): the firmware splits
+            # the decrypted plaintext at '&', so a key byte of '&' would corrupt
+            # the part1/part2 split. URL-safe base64 avoids it.
+            portal_key = base64.urlsafe_b64encode(os.urandom(24)).rstrip(b"=")[:32]
+            self.lounge.install_portal_key(mac_key, portal_key)
             log.debug(
                 "register Response: key candidate #%d (%s), installs session " "key %s",
                 idx,
@@ -1383,8 +1457,7 @@ class PureHandler(BaseHTTPRequestHandler):
         if action != "X_RegisterDevice":
             # A non-register posted action means the radio is past the login,
             # so the register-key candidate in use verified — stop rotating.
-            with self.lounge._lock:
-                self.lounge._portal_key_locked = True
+            self.lounge.lock_register_key_for_ip(self.client_address[0])
         if action in ("X_RegisterUser", "X_UnregisterDevice"):
             # "Register with the Lounge" (manual §2.2): a clean device posts
             # X_RegisterUser with pure:RegisterKey=<code>. The code cannot be
@@ -1479,13 +1552,13 @@ class PureHandler(BaseHTTPRequestHandler):
             form: the parsed POST body.
         """
         credential = _first(form, "pure:CredentialObject")
+        login_mac = _normalize_mac(_first(form, "pure:MAC"))
         # Remember which radio (by its MAC, sent in the clear as pure:MAC) is at
-        # this source IP, so a later upgrade check/download from the same IP can
-        # be tied to the device for the OTA ledger. Only kept while an upgrade is
-        # advertised; the MAC is never logged (see AGENTS.md).
-        self.lounge.remember_mac(
-            self.client_address[0], _normalize_mac(_first(form, "pure:MAC"))
-        )
+        # this source IP: for the OTA ledger (only while an upgrade is advertised)
+        # and — via note_session_mac — as the bridge routing this radio's MAC-less
+        # GET polls to its per-MAC state. The MAC is never logged (see AGENTS.md).
+        self.lounge.remember_mac(self.client_address[0], login_mac)
+        self.lounge.note_session_mac(self.client_address[0], login_mac)
         # The phase is identified by credential length alone; the other fields
         # the radio sends (MAC, PV) are not used for the login itself. See
         # re/FIRMWARE-RE-NOTES.md.
@@ -1528,8 +1601,7 @@ class PureHandler(BaseHTTPRequestHandler):
         # credential itself reveals the current key (live: 32 zero bytes on a
         # fresh boot); on build-005+ the validator reads the register-installed
         # K directly, so we key under that instead (see below).
-        with self.lounge._lock:
-            portal_key = self.lounge._portal_key
+        portal_key = self.lounge.portal_key_for_mac(login_mac)
         if portal_key is not None and len(credential) >= CRED_LEN_MIN_SESSION:
             # Key the blob under the radio's live session+0x1924, detected
             # from the incoming credential (2026-12-15 14:46 live proof:

@@ -49,6 +49,12 @@ DEVICE_OBJECT = (
     "50VziSitj3C%2B%2FOb%2FKKzPP7BCWTLp4O16W4QUA%3D%3D"
 )
 HOST = "radio.thelounge.com"
+# The MAC the captured DEVICE_OBJECT below decodes to. The per-radio
+# register/session state is keyed under the MAC (normalised, uppercase), so a
+# login must send this same MAC as pure:MAC to reach the slot its register made.
+DEVICE_MAC = "0021E887D63D"
+# A second radio's MAC, for the two-radio tests.
+DEVICE_MAC_B = "AABBCCDDEEFF"
 
 
 def verify_response_blob(value: str, key: bytes) -> bytes:
@@ -78,6 +84,20 @@ def make_credential(
     return quote(base64.b64encode(raw).decode())
 
 
+def make_device_object(mac: str, build: bytes = b"2.53.1.65.0.0.001") -> str:
+    """Build a pure:DeviceObject for an arbitrary MAC, URL-encoded for the body.
+
+    Mirrors what the radio sends: base64(Blowfish-CBC(zero IV, LOUNGE_KEY,
+    8-byte preamble + "model&MAC&build&version&name")). _device_mac finds the
+    MAC via the ``&<12 hex>&`` delimiters. Lets a test stand up a second radio
+    with a MAC distinct from the captured DEVICE_OBJECT.
+    """
+    pt = b"\x00" * 8 + b"Siesta Flow&" + mac.encode() + b"&0100280D&" + build + b"&My Siesta Flow"
+    pt = pt.ljust((len(pt) + 7) // 8 * 8, b"\x00")
+    raw = pls.lc.Blowfish(pls.LOUNGE_KEY).encrypt_cbc(pt)
+    return quote(base64.b64encode(raw).decode())
+
+
 class ServerTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -93,11 +113,9 @@ class ServerTest(unittest.TestCase):
         # Each test starts without a registered session key, without a
         # register-key override, and with the register-key rotation reset.
         with self.lounge._lock:
-            self.lounge._portal_key = None
+            self.lounge._radio_states.clear()
+            self.lounge._mac_by_ip.clear()
             self.lounge.extra_register_keys = ()
-            self.lounge._register_key_idx = 0
-            self.lounge._active_key_idx = 0
-            self.lounge._portal_key_locked = False
 
     @classmethod
     def tearDownClass(cls):
@@ -117,12 +135,12 @@ class ServerTest(unittest.TestCase):
         conn.close()
         return resp, data
 
-    def login(self, cred):
+    def login(self, cred, mac=DEVICE_MAC):
         return self.request(
             "POST",
             "/radioportal/content.cds",
             body=f"action=X_Login&pure:CredentialObject={cred}"
-            "&pure:MAC=001122334455&pure:PV=221Nd",
+            f"&pure:MAC={mac}&pure:PV=221Nd",
         )
 
     def register(self, device_object=DEVICE_OBJECT):
@@ -197,8 +215,7 @@ class ServerTest(unittest.TestCase):
         # The register reply is keyed under REGISTER_KEY (LOUNGE_KEY).
         plain = verify_response_blob(m.group(1).decode(), pls.REGISTER_KEY)
         # The session key sits at plaintext[0:0x20] (-> session+0x1924).
-        with self.lounge._lock:
-            self.assertEqual(plain[:0x20], self.lounge._portal_key)
+        self.assertEqual(plain[:0x20], self.lounge.portal_key_for_mac(DEVICE_MAC))
         self.assertEqual(plain[0x20:0x21], b"&")
         self.assertIn("sdata=", resp.getheader("Set-Cookie", ""))
 
@@ -222,12 +239,73 @@ class ServerTest(unittest.TestCase):
         verify_response_blob(m.group(1).decode(), b"0021E887D63D")  # still locked
         # --register-key overrides join the rotation after the MAC.
         with self.lounge._lock:
-            self.lounge._portal_key_locked = False
-            self.lounge._register_key_idx = 2
+            st = self.lounge._radio_state(DEVICE_MAC)
+            st.locked = False
+            st.register_key_idx = 2
             self.lounge.extra_register_keys = (b"override-key",)
         _, data = self.register()
         m = re.search(rb"<pure:Response>([^<]+)</pure:Response>", data)
         verify_response_blob(m.group(1).decode(), b"override-key")
+
+    def test_two_radios_keep_independent_state(self):
+        # Regression (unit level): register/session state is keyed per radio by
+        # MAC, and the MAC-less GET lock is routed by the IP->MAC bridge, so two
+        # radios never clobber each other's rotation, lock or session key.
+        # Before this a single global slot meant radio B's register overwrote
+        # radio A's installed key and A's lock froze B's rotation.
+        lounge = self.lounge
+        with lounge._lock:
+            lounge._radio_states.clear()
+            lounge._mac_by_ip.clear()
+        a, b = DEVICE_MAC, DEVICE_MAC_B
+        ip_a = "192.168.0.100"
+        lounge.note_session_mac(ip_a, a)  # A's register/login bridged A's IP->MAC
+        # A rotates from its own 0 and then locks (past login) at that index. The
+        # lock comes from a MAC-less GET poll, routed to A through the bridge.
+        self.assertEqual(lounge.register_key_index(a, 3), 0)
+        lounge.install_portal_key(a, b"A" * 32)
+        lounge.lock_register_key_for_ip(ip_a)
+        # A's lock does NOT freeze B: B rotates independently from its own 0.
+        self.assertEqual(lounge.register_key_index(b, 3), 0)
+        self.assertEqual(lounge.register_key_index(b, 3), 1)
+        # B's rotation did NOT advance A, which stays locked at 0.
+        self.assertEqual(lounge.register_key_index(a, 3), 0)
+        # Session keys are per radio: B's register does not overwrite A's.
+        lounge.install_portal_key(b, b"B" * 32)
+        self.assertEqual(lounge.portal_key_for_mac(a), b"A" * 32)
+        self.assertEqual(lounge.portal_key_for_mac(b), b"B" * 32)
+
+    def test_two_radios_same_ip_different_mac_over_http(self):
+        # Integration: two radios sharing ONE source IP (the worst case — a
+        # reverse proxy / NAT / container collapses every radio onto one IP) but
+        # with different MACs still get independent session keys over the real
+        # HTTP server. This is what MAC-keying buys and a transport-IP key could
+        # not: both loopback requests arrive from 127.0.0.1, so an IP key would
+        # merge them into one slot and B's register would clobber A's key.
+        with self.lounge._lock:
+            self.lounge._radio_states.clear()
+            self.lounge._mac_by_ip.clear()
+        obj_a = make_device_object(DEVICE_MAC)
+        obj_b = make_device_object(DEVICE_MAC_B)
+        # Both register from the same (loopback) IP, interleaved A then B.
+        self.register(device_object=obj_a)
+        self.register(device_object=obj_b)
+        key_a = self.lounge.portal_key_for_mac(DEVICE_MAC)
+        key_b = self.lounge.portal_key_for_mac(DEVICE_MAC_B)
+        self.assertIsNotNone(key_a)
+        self.assertIsNotNone(key_b)
+        # Independent session keys: B's register did not overwrite A's slot.
+        self.assertNotEqual(key_a, key_b)
+        # Each radio logs in under its own installed key and MAC and gets its own
+        # crafted reply, verifiable only under its own key.
+        for mac, key in ((DEVICE_MAC, key_a), (DEVICE_MAC_B, key_b)):
+            resp, data = self.login(make_credential(key, plain_len=56), mac=mac)
+            self.assertEqual(resp.status, 200)
+            self.assertIn(b"<pure:NetworkId>1</pure:NetworkId>", data)
+            m = re.search(rb"<pure:Response>([^<]+)</pure:Response>", data)
+            self.assertIsNotNone(m, data)
+            verify_response_blob(m.group(1).decode(), key)  # raises under wrong key
+            self.assertIn("sdata=", resp.getheader("Set-Cookie", ""))
 
     def test_register_key_log_does_not_leak_mac(self):
         # The device MAC is a register-key candidate but must never be logged
@@ -247,8 +325,9 @@ class ServerTest(unittest.TestCase):
         # build-independent constants. So a radio of any build must register
         # and get a verifiable Response blob identically.
         with self.lounge._lock:
-            self.lounge._portal_key_locked = False
-            self.lounge._register_key_idx = 0
+            st = self.lounge._radio_state(DEVICE_MAC)
+            st.locked = False
+            st.register_key_idx = 0
         # Rotation order: LOUNGE_KEY, device MAC, "50501212" (see Lounge).
         candidates = [pls.REGISTER_KEY, b"0021E887D63D", b"50501212"]
         for version, key in zip(
@@ -299,8 +378,7 @@ class ServerTest(unittest.TestCase):
         # verifiable under the session key. Supply all of them, otherwise the
         # radio falls back to registration.
         self.register()
-        with self.lounge._lock:
-            key = self.lounge._portal_key
+        key = self.lounge.portal_key_for_mac(DEVICE_MAC)
         # 88-char credential encrypted under the installed session key.
         resp, data = self.login(make_credential(key, plain_len=56))
         self.assertEqual(resp.status, 200)
@@ -322,8 +400,7 @@ class ServerTest(unittest.TestCase):
         # and the phase-1 validator (Response blob verifiable under the
         # session key handed out at register). The combined reply does.
         self.register()
-        with self.lounge._lock:
-            key = self.lounge._portal_key
+        key = self.lounge.portal_key_for_mac(DEVICE_MAC)
         # 76-char credential encrypted under the installed session key.
         resp, data = self.login(make_credential(key))
         self.assertEqual(resp.status, 200)

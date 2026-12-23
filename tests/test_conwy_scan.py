@@ -7,7 +7,15 @@ The disassembly-based tests are skipped if conwy.dis is absent (run
 """
 
 import os
+import sys
 import unittest
+
+# conwy_scan and lounge_re_funcs live in re/. conftest.py adds it to sys.path
+# under pytest, but `python3 -m unittest` does not load conftest, so add it here
+# too (mirrors the sys.path insert the other test modules do for the repo root).
+sys.path.insert(
+    0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "re")
+)
 
 import conwy_scan
 import lounge_re_funcs
