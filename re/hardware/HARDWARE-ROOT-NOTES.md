@@ -308,6 +308,50 @@ middle / right. A full match posts UI event `0x26`, which opens the "Eng mode"
 menu (text id `0x104a`). The same table is present in the `.008` binary in this
 repo.
 
+## Display brightness
+
+`conwy` switches the display with two GPIO lines, written with ioctl
+`0x40044711` on `/dev/c2_gpio7` (line A, `conwy`'s bank 6, bit 10) and
+`/dev/c2_gpio8` (line B, bank 7, bit 1):
+
+| State | Line A | Line B | `.005` function |
+|---|---|---|---|
+| full brightness (briefly, on key use) | high | high | `0x100de5c8` |
+| normal operation ("Auto") | high | low | `0x100de570` |
+| display off | low | low | `0x100de59c` |
+
+One of our radios, a `.001` unit, went very dark as soon as `conwy` started,
+while a second radio is well readable in the same "Auto" state. Setting
+*Backlight test* to *On* in the [Eng mode menu](#the-hidden-eng-mode-menu) made
+the dark one bright, so its display was fine. The likely cause is the ambient
+light sensor or its circuit (inferred, not measured).
+
+[`build_backlight_image.sh`](build_backlight_image.sh) works around this. From an
+unmodified dump of your radio it builds the complete image in one go: everything
+in the v10 image (telnet, `wpa_supplicant` 0.5.11 with the KRACK/EAPOL fixes, WLAN
+firmware 9.70.10, `/bin/pull`) **plus** four patched instructions in
+`conwy.app.elf` that keep both lines high.
+
+```bash
+MKSQUASHFS=/path/to/mksquashfs30 DFU_PID=0x0141 \
+    fakeroot bash build_backlight_image.sh your_dump.bin backlight_image.bin
+```
+
+Set `DFU_PID` to the product ID your radio shows in DFU mode, then flash the
+result as described under *Flashing*. `mksquashfs` 3.0 is described under *How it
+was built*. Components that do not exist yet are downloaded or built; building
+needs the metag toolchain and the same local build helpers as `build_dfu.sh`
+(they are not in this repo, see the script header). Things to know:
+
+- The automatic brightness no longer works: the display is always at 100 %, **also
+  in standby**, and the firmware can no longer dim it or turn it off. `KEEP_STANDBY=1` leaves the "display off" state
+  as it was.
+- Flashing any other image, including over the air, removes the patch.
+- Built from a `.005` dump, the root filesystem has the same contents as the one
+  tested and working on the affected `.001` radio. Images from a `.001` dump and the
+  `KEEP_STANDBY` variant have been built and checked, but not flashed. For
+  `.008` only the patch locations have been checked, in the binary in this repo.
+
 ## The boot log, and how it was captured
 Full early boot log: [`bootlog_v7.txt`](bootlog_v7.txt).
 

@@ -333,6 +333,32 @@ flashing, in [`re/hardware/HARDWARE-ROOT-NOTES.md`](re/hardware/HARDWARE-ROOT-NO
 | Buttons | GPIO (`/dev/c2_gpio4..8`), read by `conwy` — not the Linux input subsystem |
 | Serial | two 16550A UARTs in-kernel (`ttyS0`/`ttyS1`); no populated header |
 
+### Display too dark? A possible fix
+
+If the display is readable during the splash screen but goes very dark as soon as
+the radio has started, the display itself may be fine. One of our radios (`.001`
+hardware) did this. The likely cause is a hardware fault in the ambient light
+sensor or its circuit, so that the automatic brightness always picks "dark"; we
+have not measured the sensor itself.
+
+**Check first, without flashing anything:** press **Source**, then tap the three
+soft keys under the display: **right, middle, left, right**. In the hidden "Eng
+mode" menu open *Backlight test* and press *Toggle* until it says *On*. If the
+display is now bright (it falls back after about 7 seconds), this fix should help.
+If it stays dark, the fault is somewhere else.
+
+**The fix:** [`re/hardware/build_backlight_image.sh`](re/hardware/build_backlight_image.sh)
+builds a firmware image from your own dump that keeps the display at 100 %
+brightness. We tested it on the affected `.001` radio and it works: the display
+stays bright and readable, also in standby.
+
+The price is that the **automatic brightness no longer works at all**: the display
+is always at 100 %, day and night. The image also contains everything from the v10
+image (root shell, updated WLAN firmware and `wpa_supplicant`). Flashing is at your
+own risk; back up your own firmware first. Details and the build command are under
+*Display brightness* in
+[`re/hardware/HARDWARE-ROOT-NOTES.md`](re/hardware/HARDWARE-ROOT-NOTES.md).
+
 ## Files
 
 - `pure_lounge_server.py` — the server.
@@ -358,7 +384,9 @@ flashing, in [`re/hardware/HARDWARE-ROOT-NOTES.md`](re/hardware/HARDWARE-ROOT-NO
   0.5.7 to 0.5.11 with KRACK/EAPOL fixes + an OTA-flashable `.dfu`; the `.bin`/`.dfu` are full-flash material,
   git-ignored wherever you build them). Also the pre-built minimal
   `telnetd_image_v7.bin` (just `telnetd`), `build_telnet_image.sh` + `assemble.py`
-  to rebuild it from your own dump, and `bootlog_v7.txt` (the early boot log).
+  to rebuild it from your own dump, `build_backlight_image.sh` (one script for
+  everything in v10 plus a display that stays at full brightness), and `bootlog_v7.txt` (the
+  early boot log).
 
 ## Further reading
 

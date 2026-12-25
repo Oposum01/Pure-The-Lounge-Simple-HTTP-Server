@@ -50,3 +50,5 @@ re/decompiled/
 telnetd_image_v10_wlan.bin
 *.dfu
 gspi8686_v9.bin
+# output of build_backlight_image.sh (its .dfu is covered above)
+backlight_image*.bin
