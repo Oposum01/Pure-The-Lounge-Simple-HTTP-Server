@@ -329,8 +329,9 @@ flashing, in [`re/hardware/HARDWARE-ROOT-NOTES.md`](re/hardware/HARDWARE-ROOT-NO
 | RAM | 28 MB |
 | Flash | **AT45DB321x** SPI DataFlash, **32 Mbit** (`0x420000` = 4,325,376 B, 528-byte pages); read-only SquashFS root (kernel `squashfs 3.1` driver) |
 | Wi-Fi | Marvell 88W8686 (GSPI — firmware `gspi8686.bin` + `helper_gspi.bin`) |
-| Display | `/dev/alpha_lcd` over SPI |
-| Buttons | GPIO (`/dev/c2_gpio4..8`), read by `conwy` — not the Linux input subsystem |
+| Display | `/dev/alpha_lcd`, on the SoC's byte LCD controller |
+| Buttons | mechanical keys: GPIO matrix (`/dev/c2_gpio7..8`); touch and soft keys: QT2160 over I²C. Read by `conwy`, not the Linux input subsystem |
+| GPIO map | keys, backlight and WLAN pins: [`HARDWARE-ROOT-NOTES.md`](re/hardware/HARDWARE-ROOT-NOTES.md#gpio-map) |
 | Serial | two 16550A UARTs in-kernel (`ttyS0`/`ttyS1`); no populated header |
 
 ### Display too dark? A possible fix

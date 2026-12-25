@@ -263,10 +263,11 @@ honour the bigger slot — untested on a `.005` unit, so validate by flashing.
   uClibc 0.9.28, GStreamer 0.10. (`re/conwy.app.elf` is a META binary with a stale
   `e_machine=0x5f`; patch it to `0xae` and `metag-linux-gnu-objdump` decodes it
   — see `../FIRMWARE-RE-NOTES.md`.)
-- **Display:** `/dev/alpha_lcd` (char 249) + `/dev/fb0..3` (char 29), driven
-  over SPI.
-- **Buttons:** read by `conwy` directly over the GPIO driver
-  **`/dev/c2_gpio4..8`** (char 252) — **not** via the Linux input subsystem
+- **Display:** `/dev/alpha_lcd` (char 249) + `/dev/fb0..3` (char 29), driven by
+  the SoC's byte LCD controller (`metag-linux-c2-lcd.o`).
+- **Buttons:** the mechanical keys are read by `conwy` directly over the GPIO
+  driver **`/dev/c2_gpio4..8`** (char 252), the touch and soft keys over I²C
+  (see [GPIO map](#gpio-map)) — **not** via the Linux input subsystem
   (`/dev/input/event*` are present but unbound/ENODEV; the keys never reach
   them). `conwy` also holds `/dev/ctreg`, `/dev/flash0`, `/dev/i2c-1`,
   `/dev/alpha_lcd` open.
@@ -276,6 +277,41 @@ honour the bigger slot — untested on a `.005` unit, so validate by flashing.
 - **Serial:** two **16550A UARTs** exist in‑kernel — `ttyS00 @0x02020000`
   (irq 76) and `ttyS01 @0x02021000` (irq 77). No pin header is populated, but if
   you find the pads, `ttyS0` is a live console (handy for deeper debugging).
+
+## GPIO map
+
+Ports D to H are `/dev/c2_gpio4` to `/dev/c2_gpio8` (`conwy`'s banks 3 to 7).
+The map comes from the pin tables in the `.005` build of `conwy` and from
+`wifi_setup.sh`. The touch interrupt on H8 was confirmed on a radio. The key
+matrix was read from `conwy`'s tables and not confirmed by measurement.
+
+**Key matrix.** `conwy` pulls one drive line low at a time and reads the sense
+lines; a pressed key reads low. Each line is low for only about 1 ms while
+`conwy` busy-waits, so a program that only reads the pins practically never sees
+a key press.
+
+| Drive \ Sense | G9 | G6 | H11 | H5 |
+|---|---|---|---|---|
+| **G14** | Alarm 3 | Alarm 1 | Alarm 2 | Standby |
+| **G13** | Alarm 4 | – | – | Snooze |
+| **G11** | Volume Up | Source | Sleep | Volume Down |
+
+**Everything else**
+
+| Function | Connection |
+|---|---|
+| Up, Down, Select, Back, soft keys 1–3 | QT2160 touch controller, I²C `0x6b`, interrupt on H8 (active low) |
+| Backlight | G10 (line A), H1 (line B), see [Display brightness](#display-brightness) |
+| Ambient light sensor | no software-readable value found, see [Display brightness](#display-brightness) |
+| Display data | byte LCD controller, `/dev/alpha_lcd` |
+| WLAN (gSPI) | F9 interrupt, F13 reset, F8 power-down |
+| Unknown outputs | D11, F10, H14 (set high at start), F12 (reads high when awake, low in standby) |
+| Unknown input | H12 |
+| Unknown I²C device | `0x11` |
+
+**Reading the pins:** `ioctl(fd, 0x80044711, &val)` returns the state of one
+port. This works while `conwy` is running and does not disturb it. Do not write
+to pins you have not identified.
 
 ## The hidden "Eng mode" menu
 
@@ -323,14 +359,18 @@ source.
 ## Display brightness
 
 `conwy` switches the display with two GPIO lines, written with ioctl
-`0x40044711` on `/dev/c2_gpio7` (line A, `conwy`'s bank 6, bit 10) and
-`/dev/c2_gpio8` (line B, bank 7, bit 1):
+`0x40044711`: line A is G10 (`/dev/c2_gpio7`, `conwy`'s bank 6, bit 10), line B
+is H1 (`/dev/c2_gpio8`, bank 7, bit 1). See the [GPIO map](#gpio-map).
 
 | State | Line A | Line B | `.005` function |
 |---|---|---|---|
 | full brightness (briefly, on key use) | high | high | `0x100de5c8` |
 | normal operation ("Auto") | high | low | `0x100de570` |
 | display off | low | low | `0x100de59c` |
+
+`conwy` never reads a brightness value: in "Auto" it only sets these two lines, so
+the dimming is probably done by an analog circuit around the ambient light sensor
+(inferred, not measured).
 
 One of our radios, a `.001` unit, went very dark as soon as `conwy` started,
 while a second radio is well readable in the same "Auto" state. Setting
