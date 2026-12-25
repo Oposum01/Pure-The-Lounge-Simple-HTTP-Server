@@ -25,6 +25,14 @@ re/hardware/*dump*.bin
 re/hardware/probe*.bin
 re/hardware/logging_image.bin
 
+# local runtime state written next to the server. The session-state file holds
+# per-radio session keys (secrets) — never commit it; the OTA ledger holds only
+# hashes but is runtime state too.
+pure_lounge_sessions.json
+pure_lounge_sessions.json.tmp
+pure_lounge_upgrades.json
+pure_lounge_upgrades.json.tmp
+
 # local clone of the upstream repository (not part of this repo)
 upstream/
 

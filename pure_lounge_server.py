@@ -35,7 +35,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from socketserver import ThreadingMixIn
 from typing import ClassVar
-from urllib.parse import parse_qs, quote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 from xml.sax.saxutils import escape as xml_escape
 from zoneinfo import ZoneInfo
 
@@ -363,6 +363,17 @@ def _upgrade_token(mac: str, image_fp: str) -> str:
     return hashlib.sha256(f"{mac}|{image_fp}".encode("ascii")).hexdigest()
 
 
+def _session_token(mac: str) -> str:
+    """Opaque key for the session-state file, so it never stores a raw MAC.
+
+    A SHA-256 of ``"session|<MAC>"``: distinct from :func:`_upgrade_token` so the
+    two state files can never share a key, and one-way so the persisted
+    per-radio session key (see :meth:`Lounge.load_session_state`) is filed under
+    a hash, not the device's address.
+    """
+    return hashlib.sha256(f"session|{mac}".encode("ascii")).hexdigest()
+
+
 def _bump_build(version: str | None) -> str | None:
     """The build to advertise to a radio running firmware ``version``.
 
@@ -599,6 +610,29 @@ def _first(qs: dict[str, list[str]], key: str, default: str = "") -> str:
     return vals[0] if vals else default
 
 
+def _status_detail(body: bytes) -> str:
+    """Summarise an ``X_Status`` POST for the log.
+
+    The radio reports playback as ``action=X_Status&pure:Status=<value>`` where
+    ``<value>`` is a percent-encoded ``ObjectID=…&pure:Action=Start|Stop|Update``
+    string (firmware ``xstatus.c``). ``Start`` is "now playing this object",
+    ``Stop`` is "stopped" — so after a standby wake, a ``Stop`` (or a missing
+    ``Start``) is the radio telling us it did not resume the stream. Returns a
+    short ``Action ObjectID`` summary, or ``""`` if nothing useful is present.
+    """
+    text = body.decode("utf-8", "replace")
+    marker = "pure:Status="
+    i = text.find(marker)
+    if i < 0:
+        return ""
+    # pure:Status is the last body field; its value is percent-encoded once, so
+    # a single unquote restores the inner key=value pairs for parse_qs.
+    inner = parse_qs(unquote(text[i + len(marker) :]), keep_blank_values=True)
+    action = _first(inner, "pure:Action")
+    obj = _first(inner, "ObjectID")
+    return " ".join(b for b in (action, obj) if b)
+
+
 def describe_request(method: str, path: str, qs: dict[str, list[str]]) -> str:
     """Turn a request into a short human-readable phrase for the log.
 
@@ -608,6 +642,16 @@ def describe_request(method: str, path: str, qs: dict[str, list[str]]) -> str:
     action = _first(qs, "action")
     if path == "/radioportal/simple.cds" and action == "GetTime":
         return "clock sync (GetTime)"
+    if action in ("Browse", "X_BrowseByLetter", "Search"):
+        # Show WHAT the radio asks to resolve: BrowseMetadata on a saved item
+        # id is how it re-resolves the current station on a wake, before it
+        # fetches the .m3u. If that id is one we don't echo back, the radio
+        # shows "Sender nicht verfügbar" and never requests the playlist.
+        obj = _first(qs, "ObjectID")
+        flag = _first(qs, "BrowseFlag")
+        extra = " ".join(p for p in (flag, obj) if p)
+        help_txt = _ACTION_HELP.get(action, "browse stations/menus")
+        return f"{action} ({help_txt}){f': {extra}' if extra else ''}"
     if action:
         help_txt = _ACTION_HELP.get(action, "portal request")
         return f"{action} ({help_txt})"
@@ -729,6 +773,19 @@ class Lounge:
     # login loops; once any polling request arrives the radio is past the login,
     # so the candidate in use verified — lock it. Guarded by _lock.
     _radio_states: dict[str, _RadioState] = field(default_factory=dict)
+    # Path of the JSON file that persists each radio's session/portal-key state
+    # across restarts, so a server restart does NOT invalidate the session key
+    # the radio stored at its last register: without it the radio's session
+    # login no longer verifies, it re-registers, and after re-registering it
+    # sits at the menu showing "Sender nicht verfügbar" instead of resuming the
+    # last station. Keyed by _session_token(MAC) (a hash), so the file never
+    # holds a raw MAC; values are the portal key + the register-key rotation/
+    # lock. None -> in-memory only (resets on restart). Set via
+    # --session-state-file. Entries loaded at startup live in _persisted_states
+    # until the matching radio is first seen this run (then hydrated into
+    # _radio_states). Guarded by _lock.
+    session_state_file: str | None = None
+    _persisted_states: dict[str, _RadioState] = field(default_factory=dict)
     # Source IP -> last-seen MAC: the bridge that routes the MAC-less GET polls
     # (simple.cds/content.cds) back to the right radio's state. Populated from
     # every register/login (which carry the MAC). In memory only, never logged.
@@ -872,7 +929,20 @@ class Lounge:
         key = mac or _DEFAULT_RADIO
         st = self._radio_states.get(key)
         if st is None:
-            st = _RadioState()
+            # First time this radio is seen this run: seed from the persisted
+            # session state (if any) so its stored session key still verifies
+            # after a server restart and it does not have to re-register.
+            seed = self._persisted_states.get(_session_token(key)) if mac else None
+            st = (
+                _RadioState(
+                    portal_key=seed.portal_key,
+                    register_key_idx=seed.register_key_idx,
+                    active_key_idx=seed.active_key_idx,
+                    locked=seed.locked,
+                )
+                if seed is not None
+                else _RadioState()
+            )
             self._radio_states[key] = st
         return st
 
@@ -900,15 +970,24 @@ class Lounge:
             return idx
 
     def install_portal_key(self, mac: str | None, key: bytes) -> None:
-        """Record the session key handed out in this radio's register reply."""
+        """Record the session key handed out in this radio's register reply,
+        and persist it (with the current rotation/lock) so it survives a
+        restart."""
         with self._lock:
             self._radio_state(mac).portal_key = key
+            snap = self._session_snapshot_locked() if self.session_state_file else None
+        if snap is not None:
+            self._write_session_state(snap)
 
     def portal_key_for_mac(self, mac: str | None) -> bytes | None:
-        """The session key last installed for this radio (or ``None``)."""
+        """The session key last installed for this radio (or ``None``).
+
+        Goes through :meth:`_radio_state`, which hydrates from the persisted
+        session state on first use — so after a restart the radio's stored
+        session key is recognised and it does not re-register.
+        """
         with self._lock:
-            st = self._radio_states.get(mac or _DEFAULT_RADIO)
-            return st.portal_key if st else None
+            return self._radio_state(mac).portal_key
 
     def lock_register_key_for_ip(self, ip: str) -> None:
         """Lock the register-key candidate for the radio polling from ``ip`` (it
@@ -917,6 +996,79 @@ class Lounge:
         to the radio, falling back to the shared bucket if the IP is unseen."""
         with self._lock:
             self._radio_state(self._mac_by_ip.get(ip)).locked = True
+            snap = self._session_snapshot_locked() if self.session_state_file else None
+        if snap is not None:
+            self._write_session_state(snap)
+
+    # -- session-state persistence (survives a restart) ---------------------
+    def _session_snapshot_locked(self) -> dict[str, dict]:
+        """Build the JSON snapshot of every radio's session state. Caller holds
+        ``_lock``. Merges the still-unseen persisted entries with the live
+        states (keyed by _session_token(MAC)); only states that actually carry a
+        portal key are written."""
+        merged: dict[str, _RadioState] = dict(self._persisted_states)
+        for mac, st in self._radio_states.items():
+            if mac == _DEFAULT_RADIO or st.portal_key is None:
+                continue
+            merged[_session_token(mac)] = st
+        return {
+            tok: {
+                "k": base64.b64encode(st.portal_key).decode("ascii"),
+                "ri": st.register_key_idx,
+                "ai": st.active_key_idx,
+                "lk": st.locked,
+            }
+            for tok, st in merged.items()
+            if st.portal_key is not None
+        }
+
+    def load_session_state(self) -> None:
+        """Load the persisted per-radio session state at startup (if a file is
+        set). Populates _persisted_states, hydrated into _radio_states the first
+        time each radio is seen this run."""
+        path = self.session_state_file
+        if not path or not os.path.exists(path):
+            return
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, ValueError) as exc:
+            log.warning("cannot read session state file %s: %s", path, exc)
+            return
+        if not isinstance(data, dict):
+            return
+        loaded: dict[str, _RadioState] = {}
+        for tok, rec in data.items():
+            if not isinstance(rec, dict):
+                continue
+            try:
+                key_b64 = rec.get("k")
+                portal_key = base64.b64decode(key_b64) if key_b64 else None
+                loaded[str(tok)] = _RadioState(
+                    portal_key=portal_key,
+                    register_key_idx=int(rec.get("ri", 0)),
+                    active_key_idx=int(rec.get("ai", 0)),
+                    locked=bool(rec.get("lk", False)),
+                )
+            except (ValueError, TypeError):
+                continue
+        with self._lock:
+            self._persisted_states.update(loaded)
+        log.info("loaded %d persisted radio session(s) from %s", len(loaded), path)
+
+    def _write_session_state(self, snapshot: dict[str, dict]) -> None:
+        """Atomically write the session-state snapshot to the state file (if
+        set)."""
+        path = self.session_state_file
+        if not path:
+            return
+        tmp = f"{path}.tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(snapshot, fh)
+            os.replace(tmp, path)
+        except OSError as exc:
+            log.warning("cannot write session state file %s: %s", path, exc)
 
     def _advertised_build_locked(self, ip: str) -> str | None:
         """The build string to advertise to the radio at ``ip``. An explicit
@@ -1536,7 +1688,17 @@ class PureHandler(BaseHTTPRequestHandler):
         # treating it as success only when a <NetworkId> or <pure:Response>
         # element has a NON-EMPTY value (the Response is decrypted under the
         # device key). An empty element fails and the radio re-posts forever.
-        log.info("radio posted %s (acknowledged)", action or "unknown action")
+        if action == "X_Status":
+            # Surface what the radio reports it is doing (Start/Stop + ObjectID)
+            # so a standby-wake "Sender nicht verfügbar" is visible without
+            # --debug: a Stop, or no Start, means it did not resume the stream.
+            detail = _status_detail(body)
+            log.info(
+                "radio posted X_Status%s (acknowledged)",
+                f": {detail}" if detail else "",
+            )
+        else:
+            log.info("radio posted %s (acknowledged)", action or "unknown action")
         if action != "X_RegisterDevice":
             # A non-register posted action means the radio is past the login,
             # so the register-key candidate in use verified — stop rotating.
@@ -2350,6 +2512,19 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "only (resets on restart).",
     )
     parser.add_argument(
+        "--session-state-file",
+        metavar="PATH",
+        default="pure_lounge_sessions.json",
+        help="File that persists each radio's session/portal key across restarts, "
+        "so a restart does not invalidate the key the radio stored at its last "
+        "register (without it the radio re-registers on the next contact and then "
+        'shows "Sender nicht verfügbar" instead of resuming its station). Stores '
+        "only a hash of the MAC, never a raw MAC. A bare or relative name is "
+        "resolved next to this server script; default %(default)s. Set empty "
+        "(--session-state-file '') to keep session state in memory only (the old "
+        "behaviour: every restart forces a re-register).",
+    )
+    parser.add_argument(
         "--readvertise",
         action="store_true",
         help="Ignore the upgrade ledger and advertise to every radio again (e.g. "
@@ -2468,8 +2643,16 @@ def main(argv: list[str] | None = None) -> int:
         upgrade_state_file=state_file,
         readvertise=args.readvertise,
         upgrade_build_override=args.upgrade_build,
+        session_state_file=_resolve_state_file(args.session_state_file),
     )
     lounge.load_upgraded()
+    lounge.load_session_state()
+    if lounge.session_state_file:
+        log.info(
+            "persisting radio session keys to %s (survives a restart; "
+            "--session-state-file '' to disable)",
+            lounge.session_state_file,
+        )
     if not stations and not args.radio_url.strip():
         log.info("no stations and no --radio-url set: Browse/playlists will be empty")
     try:

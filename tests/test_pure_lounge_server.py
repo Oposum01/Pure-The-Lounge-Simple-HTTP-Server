@@ -1437,5 +1437,71 @@ class UpgradeLedgerHTTPTests(unittest.TestCase):
             self.assertNotIn(b"2.53.1.66.0.0.005", data)  # not the .005 default
 
 
+class SessionStateTests(unittest.TestCase):
+    """Per-radio session/portal-key state persists across a restart, so the
+    radio's stored session key still verifies and it does not have to
+    re-register (which would leave it at "Sender nicht verfügbar")."""
+
+    MAC = "0021E887D63D"  # test constant, not a real device
+
+    def test_portal_key_survives_restart(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "sessions.json")
+            key = b"session-key-0123456789abcdef!!"
+            # instance 1: a register installs the key, then the radio locks in
+            lg1 = pls.Lounge(session_state_file=path)
+            lg1.load_session_state()
+            lg1.register_key_index(self.MAC, 4)
+            lg1.install_portal_key(self.MAC, key)
+            lg1.note_session_mac("192.0.2.9", self.MAC)
+            lg1.lock_register_key_for_ip("192.0.2.9")
+            # instance 2 = a fresh process after a restart: the key is restored
+            lg2 = pls.Lounge(session_state_file=path)
+            lg2.load_session_state()
+            self.assertEqual(lg2.portal_key_for_mac(self.MAC), key)
+            st = lg2._radio_state(self.MAC)
+            self.assertTrue(st.locked)
+
+    def test_file_never_holds_a_raw_mac(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "sessions.json")
+            lg = pls.Lounge(session_state_file=path)
+            lg.load_session_state()
+            lg.install_portal_key(self.MAC, b"x" * 30)
+            raw = open(path, encoding="utf-8").read()
+            self.assertNotIn(self.MAC, raw)  # keyed by a hash, not the MAC
+
+    def test_other_radio_entry_is_preserved_on_write(self):
+        # Writing radio B's state must not drop radio A's persisted entry, even
+        # though A has not been seen again this run (it is only in the loaded
+        # buffer, not yet hydrated into the live states).
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "sessions.json")
+            lg1 = pls.Lounge(session_state_file=path)
+            lg1.install_portal_key("AAAAAAAAAAAA", b"a" * 30)
+            lg2 = pls.Lounge(session_state_file=path)  # restart
+            lg2.load_session_state()
+            lg2.install_portal_key("BBBBBBBBBBBB", b"b" * 30)  # only B seen now
+            lg3 = pls.Lounge(session_state_file=path)  # restart again
+            lg3.load_session_state()
+            self.assertEqual(lg3.portal_key_for_mac("AAAAAAAAAAAA"), b"a" * 30)
+            self.assertEqual(lg3.portal_key_for_mac("BBBBBBBBBBBB"), b"b" * 30)
+
+    def test_disabled_writes_nothing(self):
+        with tempfile.TemporaryDirectory() as d:
+            lg = pls.Lounge(session_state_file=None)
+            lg.load_session_state()
+            lg.install_portal_key(self.MAC, b"x" * 30)
+            self.assertEqual(os.listdir(d), [])  # nothing written when disabled
+
+    def test_corrupt_file_is_ignored(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "sessions.json")
+            open(path, "w", encoding="utf-8").write("not json {{")
+            lg = pls.Lounge(session_state_file=path)
+            lg.load_session_state()  # must not raise
+            self.assertIsNone(lg.portal_key_for_mac(self.MAC))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
