@@ -305,9 +305,24 @@ a key press.
 | Ambient light sensor | no software-readable value found, see [Display brightness](#display-brightness) |
 | Display data | byte LCD controller, `/dev/alpha_lcd` |
 | WLAN (gSPI) | F9 interrupt, F13 reset, F8 power-down |
-| Unknown outputs | D11, F10, H14 (set high at start), F12 (reads high when awake, low in standby) |
-| Unknown input | H12 |
-| Unknown I²C device | `0x11` |
+| Audio chip | AK4370 (DAC and amplifier), I²C `0x11`, power-down pin H14 |
+| Aux in | analog, line input 1 (LIN1) of the AK4370 |
+| DAB / FM | not on GPIO, see below |
+| Speaker/headphone select | H12 (input, low = speaker), apparently unused on this model, see below |
+| Amplifier enable/mute (inferred) | F12: high when awake, low in standby, see below |
+| Unknown outputs | D11, F10 (set high at start) |
+
+**Audio.** DAB, FM and internet radio reach the AK4370 as digital audio from the
+Chorus 2; for aux, `conwy` switches the chip to LIN1 over I²C. This comes from
+`conwy`'s tables and was not measured. `conwy` also reads H12 to choose between
+speaker and headphone output, but the Siesta Flow has no headphone jack, and
+plugging a cable into the aux jack did not change H12 (tested on a radio).
+F12 went low for about 2 s twice while the source was being changed to aux in the
+menu, so it probably mutes or enables the amplifier (inferred from the timing).
+
+**DAB / FM.** The baseband runs as separate firmware on the Chorus 2, next to
+Linux. It is stored compressed in the loader area (`LDLZ`) and has not been
+unpacked. The tuner chip and how it is controlled are unknown.
 
 **Reading the pins:** `ioctl(fd, 0x80044711, &val)` returns the state of one
 port. This works while `conwy` is running and does not disturb it. Do not write
