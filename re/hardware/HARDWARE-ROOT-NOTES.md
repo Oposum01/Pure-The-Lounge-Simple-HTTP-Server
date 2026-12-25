@@ -390,10 +390,14 @@ the dimming is probably done by an analog circuit around the ambient light senso
 One of our radios, a `.001` unit, went very dark as soon as `conwy` started,
 while a second radio is well readable in the same "Auto" state. Setting
 *Backlight test* to *On* in the [Eng mode menu](#the-hidden-eng-mode-menu) made
-the dark one bright, so its display was fine. The likely cause is the ambient
-light sensor or its circuit (inferred, not measured).
+the dark one bright, so its display was fine. The cause was mechanical: inside the
+radio, the ambient light sensor was turned inwards instead of sitting in the
+sleeve that leads to the front, so it got no light. With the sensor back in place
+and the plain v10 image, the automatic brightness works again. Check this before
+you flash anything.
 
-[`build_backlight_image.sh`](build_backlight_image.sh) works around this. From an
+If you do not want to open the radio, or the sensor really is broken,
+[`build_backlight_image.sh`](build_backlight_image.sh) works around it. From an
 unmodified dump of your radio it builds the complete image in one go: everything
 in the v10 image (telnet, `wpa_supplicant` 0.5.11 with the KRACK/EAPOL fixes, WLAN
 firmware 9.70.10, `/bin/pull`) **plus** four patched instructions in

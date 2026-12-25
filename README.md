@@ -334,24 +334,30 @@ flashing, in [`re/hardware/HARDWARE-ROOT-NOTES.md`](re/hardware/HARDWARE-ROOT-NO
 | GPIO map | keys, backlight and WLAN pins: [`HARDWARE-ROOT-NOTES.md`](re/hardware/HARDWARE-ROOT-NOTES.md#gpio-map) |
 | Serial | two 16550A UARTs in-kernel (`ttyS0`/`ttyS1`); no populated header |
 
-### Display too dark? A possible fix
+### Display too dark? Check the light sensor first
 
 If the display is readable during the splash screen but goes very dark as soon as
 the radio has started, the display itself may be fine. One of our radios (`.001`
-hardware) did this. The likely cause is a hardware fault in the ambient light
-sensor or its circuit, so that the automatic brightness always picks "dark"; we
-have not measured the sensor itself.
+hardware) did this. When we opened it, the ambient light sensor was turned inwards
+instead of sitting in the sleeve that leads to the front, so it never got any
+light. With the sensor back in its sleeve and the image without the brightness
+patch below, the automatic brightness works again.
 
-**Check first, without flashing anything:** press **Source**, then tap the three
+**Check first, without opening or flashing anything:** press **Source**, then tap the three
 soft keys under the display: **right, middle, left, right**. In the hidden "Eng
 mode" menu open *Backlight test* and press *Toggle* until it says *On*. If the
-display is now bright (it falls back after about 7 seconds), this fix should help.
-If it stays dark, the fault is somewhere else.
+display is now bright (it falls back after about 7 seconds), the display is fine
+and the sensor is the first thing to check. If it stays dark, the fault is
+somewhere else.
 
-**The fix:** [`re/hardware/build_backlight_image.sh`](re/hardware/build_backlight_image.sh)
+**The fix:** open the radio and make sure the light sensor sits in its sleeve and
+points to the front.
+
+**Without opening the radio,** or if the sensor really is broken:
+[`re/hardware/build_backlight_image.sh`](re/hardware/build_backlight_image.sh)
 builds a firmware image from your own dump that keeps the display at 100 %
-brightness. We tested it on the affected `.001` radio and it works: the display
-stays bright and readable, also in standby.
+brightness. We tested it on the affected `.001` radio before we found the cause,
+and it works: the display stays bright and readable, also in standby.
 
 The price is that the **automatic brightness no longer works at all**: the display
 is always at 100 %, day and night. The image also contains everything from the v10
