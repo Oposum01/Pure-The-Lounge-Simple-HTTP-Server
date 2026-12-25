@@ -353,11 +353,53 @@ So to reach the DAB or FM entries, first press **Source** and select DAB or FM,
 then press **Source** again and enter the key sequence. Confirmed on a real radio
 for DAB and FM.
 
-Only *Backlight test* has been tried here. By their names, **avoid "Unregister
-radio"** (it probably drops the portal registration) and expect "System watchdog
-test" to reboot the radio. *Backlight test* starts in *Auto*; its *Toggle* cycles
-Auto / On / Off, and leaving the page (it closes by itself after about 7 s) sets
-*Auto* again.
+"Unregister radio" only shows "Not available" and, as far as the code shows,
+sends nothing. The menu opens a state (`0x10012b60`) that draws this fixed text,
+although `conwy` also contains a page (`0x10089a40`) that would send
+`X_UnregisterDevice` to the portal. "System watchdog test" reboots the radio.
+
+**Factory reset** is not part of the Eng mode menu. While The Lounge is playing,
+hold the right soft key under the display (*Options*) for more than 3 seconds; a
+Yes / No prompt appears. According to the
+[owner's manual](https://manualslib.com/manual/600079/Pure-Siesta-Flow.html?page=41),
+it clears the DAB and FM presets, the DAB station list and all Wi-Fi settings and
+resets all options, but keeps the internet favourites.
+
+What the entries do. "Code" means read from the disassembly, "radio" means tried
+on a real radio; anything else is marked as inferred.
+
+| Entry | What it does | Basis |
+|---|---|---|
+| Audio Mute/Unmute | mutes / unmutes the audio and shows the state | code, radio |
+| Backlight test | *Toggle* cycles Auto / On / Off; leaving the page (it closes by itself after about 7 s) sets *Auto* again | code, radio |
+| Clock accelerator | makes the radio's **clock** run 1, 10, 20, 30 or 60 times as fast (not the CPU), see below | code; page opened on the radio |
+| Clock auto-update | *Off* makes the clock ignore received time (sources inferred: DAB, FM/RDS, portal); leave it *On* | code |
+| DAB Freq Test | fixed DAB test frequencies (inferred from the name) | page opens on the radio |
+| DAB Manual Tune | choose a DAB channel by hand (inferred from the name) | page opens on the radio |
+| Display portal url | portal server address (inferred from the name); the screen stayed black here | radio |
+| FM Freq Test | three keys that tune to 88, 98 and 106.9 MHz | code; page opens on the radio |
+| FM gain threshold Test | changes a gain threshold of the FM receiver; exact effect unknown | code; page opens on the radio |
+| FM seek threshold | changes the threshold for station seek (probably the minimum signal) | code; page opens on the radio |
+| Keyboard test | shows the pressed key and the kind of press (down, long, repeat) | code, radio |
+| Monitor RSSI and SNR | signal strength and signal-to-noise ratio, probably of the WLAN; values are only drawn once a reply arrives, and the screen stayed black here | code, radio |
+| NVS usage stats | read and write counts per area of the settings storage | code, radio |
+| Pool usage | item size, item count, current and maximum use of the internal memory pools | code, radio |
+| Processor status | CPU load and data cache figures, for threads 0-3 and in total | code, radio |
+| Screen test | fills the screen; the up / down keys switch between all white and all black | code, radio |
+| System watchdog test | *Reset* crashes `conwy` on purpose (a write to address 0); after a while the radio reboots | code, radio |
+| Unregister radio | only shows "Not available" | code, radio |
+
+**Clock accelerator:** the factor is the number of seconds the clock advances per
+real second, so at 60x a minute takes one second. It stays active when you leave
+the page; opening the page again or a reboot sets it back to 1x. The clock is
+wrong afterwards until it receives the time again, and alarms may go off at the
+wrong moment.
+
+**Reading "Processor status":** each value is a pair such as `24% / 44%`: the
+1-second average, then probably the peak since *Reset* (inferred). *Proc. use* is
+the load, *DCache stalls* the time spent waiting for memory, *DCache misses* the
+accesses that missed the data cache. The highest totals seen here were 44% load,
+18% stalls and 1% misses. Threads 0-3 are probably the META hardware threads.
 
 How it works (addresses are for the `.005` build's `conwy`): the menu state at
 `0x1002b738` compares every key event with a four-entry table at `0x101ca630`,
@@ -369,7 +411,9 @@ repo.
 The entries are 16-byte records at `0x101eac08`; the third word is the source an
 entry belongs to: `0x48` always, `0xd` DAB, `0xe` FM, `0x10` The Lounge. The list
 code at `0x1011236c` skips records that match neither `0x48` nor the active
-source.
+source. The clock accelerator page (`0x10089670`) sends message `0x1b` with a
+factor from the table at `0x10204dc0`; the clock module stores it at `0x1010aa50`
+and adds it to the seconds on every 1-second tick (`0x10105d78`).
 
 ## Display brightness
 
