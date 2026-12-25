@@ -369,6 +369,8 @@ flashing, in [`re/hardware/HARDWARE-ROOT-NOTES.md`](re/hardware/HARDWARE-ROOT-NO
 - Getting a **root shell**, the flash/partition layout, the hardware map, and
   flashing a modified firmware over USB-DFU are in
   [`re/hardware/HARDWARE-ROOT-NOTES.md`](re/hardware/HARDWARE-ROOT-NOTES.md).
+- The radio's hidden **"Eng mode" menu** (Source, then the soft keys under the
+  display: right, middle, left, right) is described in the same file.
 
 ## Credits
 

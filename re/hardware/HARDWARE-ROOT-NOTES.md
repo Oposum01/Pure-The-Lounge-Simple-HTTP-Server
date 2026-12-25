@@ -277,6 +277,37 @@ honour the bigger slot — untested on a `.005` unit, so validate by flashing.
   (irq 76) and `ttyS01 @0x02021000` (irq 77). No pin header is populated, but if
   you find the pads, `ttyS0` is a live console (handy for deeper debugging).
 
+## The hidden "Eng mode" menu
+
+The radio app (`conwy`) has a built-in engineering menu. It needs no patch, no
+telnet and no flash, only a key sequence:
+
+1. Press **Source**. The top-level menu opens; do not select anything in it.
+2. On the three soft keys **under the display**, tap **right, middle, left,
+   right**.
+
+Use short taps (a held key breaks the sequence) and press nothing in between.
+A failed attempt does not block the next one. Confirmed on a real radio.
+
+Entries: Audio Mute/Unmute, Backlight test, Clock accelerator, Clock
+auto-update, DAB Freq Test, DAB Manual Tune, Display portal url, FM Freq Test,
+FM gain threshold Test, FM seek threshold, Keyboard test, Monitor RSSI and SNR,
+NVS usage stats, Pool usage, Processor status, Screen test, System watchdog
+test, Unregister radio.
+
+Only *Backlight test* has been tried here. By their names, **avoid "Unregister
+radio"** (it probably drops the portal registration) and expect "System watchdog
+test" to reboot the radio. *Backlight test* starts in *Auto*; its *Toggle* cycles
+Auto / On / Off, and leaving the page (it closes by itself after about 7 s) sets
+*Auto* again.
+
+How it works (addresses are for the `.005` build's `conwy`): the menu state at
+`0x1002b738` compares every key event with a four-entry table at `0x101ca630`,
+`{8,up} {7,up} {6,up} {8,up}`, where key ids 6/7/8 are Soft Key 1/2/3 = left /
+middle / right. A full match posts UI event `0x26`, which opens the "Eng mode"
+menu (text id `0x104a`). The same table is present in the `.008` binary in this
+repo.
+
 ## The boot log, and how it was captured
 Full early boot log: [`bootlog_v7.txt`](bootlog_v7.txt).
 
