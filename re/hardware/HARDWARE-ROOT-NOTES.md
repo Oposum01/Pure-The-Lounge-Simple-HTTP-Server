@@ -289,11 +289,18 @@ telnet and no flash, only a key sequence:
 Use short taps (a held key breaks the sequence) and press nothing in between.
 A failed attempt does not block the next one. Confirmed on a real radio.
 
-Entries: Audio Mute/Unmute, Backlight test, Clock accelerator, Clock
-auto-update, DAB Freq Test, DAB Manual Tune, Display portal url, FM Freq Test,
-FM gain threshold Test, FM seek threshold, Keyboard test, Monitor RSSI and SNR,
-NVS usage stats, Pool usage, Processor status, Screen test, System watchdog
-test, Unregister radio.
+The menu only lists entries that fit the **active source**:
+
+| Shown | Entries |
+|---|---|
+| always | Audio Mute/Unmute, Backlight test, Clock accelerator, Clock auto-update, Keyboard test, NVS usage stats, Pool usage, Processor status, Screen test, System watchdog test |
+| only on DAB | DAB Freq Test, DAB Manual Tune |
+| only on FM | FM Freq Test, FM gain threshold Test, FM seek threshold |
+| only on The Lounge | Display portal url, Monitor RSSI and SNR, Unregister radio |
+
+So to reach the DAB or FM entries, first press **Source** and select DAB or FM,
+then press **Source** again and enter the key sequence. Confirmed on a real radio
+for DAB and FM.
 
 Only *Backlight test* has been tried here. By their names, **avoid "Unregister
 radio"** (it probably drops the portal registration) and expect "System watchdog
@@ -307,6 +314,11 @@ How it works (addresses are for the `.005` build's `conwy`): the menu state at
 middle / right. A full match posts UI event `0x26`, which opens the "Eng mode"
 menu (text id `0x104a`). The same table is present in the `.008` binary in this
 repo.
+
+The entries are 16-byte records at `0x101eac08`; the third word is the source an
+entry belongs to: `0x48` always, `0xd` DAB, `0xe` FM, `0x10` The Lounge. The list
+code at `0x1011236c` skips records that match neither `0x48` nor the active
+source.
 
 ## Display brightness
 
